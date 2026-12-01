@@ -440,7 +440,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
         onScaleChanged?.invoke(newScale)
 
         if (processedSwapAnimator?.isRunning == true) {
-            completeProcessedSwapTransition(notifyLoaded = true)
+            // SubsamplingScaleImageView triggers onScaleChanged() inside onDraw(); deferring
+            // avoids mutating ViewGroup children mid-dispatchGetDisplayList().
+            val swapView = processedSwapView
+            post {
+                if (processedSwapView === swapView && processedSwapAnimator?.isRunning == true) {
+                    completeProcessedSwapTransition(notifyLoaded = true)
+                }
+            }
         }
 
         // If zooming, dismiss the static overlay immediately to show the zoomable image
@@ -509,8 +516,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
             if (pageView === swapView) {
                 pageView = outgoingView
             }
-            swapView.recycle()
+            // Detach before recycling: recycling an attached SSIV nulls vTranslate and a
+            // subsequent draw pass crashes in sendStateChanged.
+            swapView.setOnStateChangedListener(null)
             removeView(swapView)
+            swapView.recycle()
         }
         outgoingView?.alpha = 1f
         outgoingView?.clipBounds = null
@@ -533,8 +543,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
         outgoingProcessedView?.let { outgoingView ->
             if (outgoingView !== swapView) {
-                outgoingView.recycle()
+                // Detach before recycling (see clearProcessedSwapView).
+                outgoingView.setOnStateChangedListener(null)
                 removeView(outgoingView)
+                outgoingView.recycle()
             }
         }
         processedSwapView = null
@@ -624,39 +636,52 @@ open class ReaderPageImageView @JvmOverloads constructor(
                             landscapeZoom(true)
                         }
 
-                        bringToFront()
-                        bringEnhancementStatusToFront()
-                        pageView = this@apply
-                        val revealStart = processedTransitionStartFraction.coerceIn(0f, 1f)
-                        val revealEnd = processedTransitionEndFraction.coerceIn(revealStart, 1f)
-                        val imageRect = displayedImageRect(this@apply)
-                        val contentLeft = imageRect?.left ?: 0f
-                        val contentWidth = imageRect?.width() ?: width.toFloat()
-                        val viewWidth = width.coerceAtLeast(1)
-                        val clipLeft = (contentLeft + contentWidth * revealStart)
-                            .roundToInt()
-                            .coerceIn(0, viewWidth - 1)
-                        val clipRight = (contentLeft + contentWidth * revealEnd)
-                            .roundToInt()
-                            .coerceIn(clipLeft + 1, viewWidth)
-                        clipBounds = Rect(clipLeft, 0, clipRight, height)
-                        alpha = 0f
-
-                        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                            duration = PROCESSED_SWAP_DURATION_MS
-                            interpolator = FastOutSlowInInterpolator()
-                            addUpdateListener { animator ->
-                                alpha = animator.animatedValue as Float
+                        // onReady() runs inside SubsamplingScaleImageView.onDraw(); defer child
+                        // reordering and swap animator start until after dispatchGetDisplayList().
+                        val swapView = this@apply
+                        this@ReaderPageImageView.post {
+                            if (
+                                processedSwapView !== swapView ||
+                                !this@ReaderPageImageView.isAttachedToWindow ||
+                                processedSwapAnimator != null
+                            ) {
+                                return@post
                             }
-                            doOnEnd {
-                                if (processedSwapAnimator === this) {
-                                    processedSwapAnimator = null
-                                    completeProcessedSwapTransition(notifyLoaded = true)
+
+                            swapView.bringToFront()
+                            bringEnhancementStatusToFront()
+                            pageView = swapView
+                            val revealStart = processedTransitionStartFraction.coerceIn(0f, 1f)
+                            val revealEnd = processedTransitionEndFraction.coerceIn(revealStart, 1f)
+                            val imageRect = displayedImageRect(swapView)
+                            val contentLeft = imageRect?.left ?: 0f
+                            val contentWidth = imageRect?.width() ?: swapView.width.toFloat()
+                            val viewWidth = swapView.width.coerceAtLeast(1)
+                            val clipLeft = (contentLeft + contentWidth * revealStart)
+                                .roundToInt()
+                                .coerceIn(0, viewWidth - 1)
+                            val clipRight = (contentLeft + contentWidth * revealEnd)
+                                .roundToInt()
+                                .coerceIn(clipLeft + 1, viewWidth)
+                            swapView.clipBounds = Rect(clipLeft, 0, clipRight, swapView.height)
+                            swapView.alpha = 0f
+
+                            val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                                duration = PROCESSED_SWAP_DURATION_MS
+                                interpolator = FastOutSlowInInterpolator()
+                                addUpdateListener { animator ->
+                                    swapView.alpha = animator.animatedValue as Float
+                                }
+                                doOnEnd {
+                                    if (processedSwapAnimator === this) {
+                                        processedSwapAnimator = null
+                                        completeProcessedSwapTransition(notifyLoaded = true)
+                                    }
                                 }
                             }
+                            processedSwapAnimator = animator
+                            animator.start()
                         }
-                        processedSwapAnimator = animator
-                        animator.start()
                     }
 
                     override fun onImageLoadError(e: Exception) {
