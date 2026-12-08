@@ -8,6 +8,11 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import mihon.core.archive.CstrArchive
 import mihon.core.archive.archiveReader
 import mihon.core.archive.epubReader
@@ -16,6 +21,7 @@ import tachiyomi.core.common.storage.nameWithoutExtension
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalBook
+import tachiyomi.source.local.io.RemoteComicBook
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -25,6 +31,7 @@ import java.security.MessageDigest
 @SingleIn(AppScope::class)
 class LocalThumbnailLoader(private val context: Context) {
     private val directory by lazy { File(context.cacheDir, "local-thumbnails").apply { mkdirs() } }
+    private val remoteSlots = Semaphore(2)
 
     @Synchronized
     fun load(file: UniFile): File? = try {
@@ -33,32 +40,61 @@ class LocalThumbnailLoader(private val context: Context) {
             null
         } else {
             val identity = "${source.uri}:${source.lastModified()}:${source.length()}"
-            val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
-                .joinToString("") { "%02x".format(it) }
-            val target = File(directory, "$key.jpg")
+            val target = thumbnailFile(identity)
             if (target.length() > 0) {
                 target.setLastModified(System.currentTimeMillis())
                 target
             } else {
-                val bitmap = readCover(source) ?: return null
-                try {
-                    val temporary = File(directory, "$key.tmp")
-                    try {
-                        temporary.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)) }
-                        check(temporary.renameTo(target))
-                    } finally {
-                        temporary.delete()
-                    }
-                } finally {
-                    bitmap.recycle()
-                }
-                trimCache()
-                target
+                readCover(source)?.let { saveThumbnail(target, it) }
             }
         }
     } catch (e: Exception) {
         logcat(throwable = e) { "Unable to load local thumbnail for ${file.name}" }
         null
+    }
+
+    internal fun remoteThumbnailFile(book: RemoteComicBook): File = thumbnailFile("remote-cstr:${book.cacheIdentity}")
+
+    suspend fun load(book: RemoteComicBook, modified: Long = 0): File? = withContext(Dispatchers.IO) {
+        if (!book.hasCstrCover) return@withContext null
+        remoteSlots.withPermit {
+            val target = remoteThumbnailFile(book)
+            if (target.length() > 0 && target.lastModified() >= modified) return@withPermit target
+            try {
+                val bitmap = book.openCstrCover().use(::decode)
+                saveThumbnail(target, bitmap).apply {
+                    if (modified > lastModified()) setLastModified(modified)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(throwable = e) { "Unable to read remote CSTR cover" }
+                target.takeIf { it.length() > 0 }
+            }
+        }
+    }
+
+    private fun thumbnailFile(identity: String): File {
+        val key = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        return File(directory, "$key.jpg")
+    }
+
+    @Synchronized
+    private fun saveThumbnail(target: File, bitmap: Bitmap): File {
+        try {
+            val temporary = File.createTempFile("thumbnail-", ".tmp", directory)
+            try {
+                temporary.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it)) }
+                check(temporary.renameTo(target))
+            } finally {
+                temporary.delete()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        trimCache()
+        return target
     }
 
     private fun findCover(file: UniFile, depth: Int): UniFile? {

@@ -168,7 +168,9 @@ class LocalSource(
     // Manga details related
     override suspend fun getMangaDetails(manga: SManga): SManga = withContext(Dispatchers.IO) {
         if (LocalBook.isRemoteBook(manga.url)) {
-            manga.title = requireRemoteBook(manga.url).title
+            val book = requireRemoteBook(manga.url)
+            manga.title = book.title
+            coverManager.findRemote(book)?.let { manga.thumbnail_url = it.uri.toString() }
             manga.initialized = true
             return@withContext manga
         }

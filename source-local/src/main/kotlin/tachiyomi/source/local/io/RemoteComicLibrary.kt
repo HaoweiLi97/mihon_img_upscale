@@ -12,7 +12,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import mihon.core.archive.CstrArchive
 import tachiyomi.domain.storage.service.StoragePreferences
+import java.io.EOFException
 import java.io.File
 import java.io.InputStream
 import kotlin.coroutines.coroutineContext
@@ -162,6 +164,7 @@ class RemoteComicBook internal constructor(
         }
 
     val archiveExtension: String get() = path.lastOrNull()?.substringAfterLast('.', "")?.lowercase().orEmpty()
+    val hasCstrCover: Boolean get() = !directory && archiveExtension == "cstr"
 
     suspend fun images(): List<RemoteComicEntry> = library.list(connection, path).filter { it.image }
 
@@ -173,6 +176,19 @@ class RemoteComicBook internal constructor(
     suspend fun openArchive(probeBytes: Int = 1): RemoteArchiveSource {
         require(!directory)
         return library.openArchive(connection, path, probeBytes)
+    }
+
+    suspend fun openCstrCover(): InputStream = withContext(Dispatchers.IO) {
+        require(hasCstrCover)
+        openArchive(CstrArchive.COVER_HEADER_BYTES).use { source ->
+            runInterruptible {
+                CstrArchive.openRemoteCover(source.size) { offset, length ->
+                    ByteArray(length).also {
+                        if (source.read(offset, it, length) != length) throw EOFException("Truncated CSTR cover range")
+                    }
+                }
+            }
+        }
     }
 
     suspend fun downloadArchive(): File {

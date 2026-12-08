@@ -44,6 +44,17 @@ private val MAGIC = byteArrayOf(0x43, 0x53, 0x54, 0x52)
 private data class CstrPage(val width: Int, val height: Int, val firstChunk: Int, val chunkCount: Int)
 private data class CstrChunk(val height: Int, val codec: CstrCodec, val offset: Long, val size: Int)
 private data class CstrPreview(val width: Int, val height: Int, val offset: Long, val size: Int)
+private data class CstrHeader(
+    val hasThumbnails: Boolean,
+    val pageCount: Int,
+    val chunkCount: Int,
+    val indexOffset: Long,
+    val indexSize: Int,
+    val metadataSize: Long,
+    val cover: CstrPreview?,
+) {
+    val payloadStart: Long get() = indexOffset + indexSize + metadataSize + (cover?.size ?: 0)
+}
 private data class EncodedPreview(val width: Int, val height: Int, val bytes: ByteArray)
 
 internal fun fitsCstrImage(width: Int, height: Int): Boolean =
@@ -350,41 +361,12 @@ class CstrArchive(
 
     init {
         DataInputStream(openStream().buffered()).use { input ->
-            val header = input.readBuffer(HEADER_SIZE)
-            requireCstr(MAGIC.indices.all { header.get() == MAGIC[it] })
-            requireCstr(header.short.toInt() == 1)
-            val flags = header.short.toInt()
-            requireCstr(flags and (FLAG_THUMBNAILS or FLAG_COVER).inv() == 0)
-            val hasThumbnails = flags and FLAG_THUMBNAILS != 0
-            val hasCover = flags and FLAG_COVER != 0
-            val pageCount = header.int
-            val chunkCount = header.int
-            val indexOffset = header.long
-            val indexSize = header.int
-            val metaSize = header.int.toLong() and 0xFFFFFFFFL
-            val pageIndexSize = PAGE_SIZE + if (hasThumbnails) THUMBNAIL_RECORD_SIZE else 0
-            requireCstr(
-                pageCount > 0 && chunkCount >= pageCount &&
-                    indexOffset == (HEADER_SIZE + if (hasCover) COVER_DESCRIPTOR_SIZE else 0).toLong() &&
-                    indexSize in 1..MAX_INDEX_SIZE &&
-                    indexSize.toLong() == pageCount.toLong() * pageIndexSize + chunkCount.toLong() * CHUNK_SIZE,
-            )
+            val (hasThumbnails, pageCount, chunkCount, indexOffset, indexSize, metaSize, embeddedCover) =
+                readCstrHeader(input, fileSize)
             metadataOffset = indexOffset + indexSize
             metadataSize = metaSize.takeIf { it in 1L..MAX_METADATA_SIZE.toLong() }?.toInt() ?: 0
-            val metadataEnd = metadataOffset + metaSize
-            cover = if (hasCover) {
-                val descriptor = input.readBuffer(COVER_DESCRIPTOR_SIZE)
-                requireCstr(descriptor.long == metadataEnd)
-                val size = descriptor.int
-                val width = descriptor.short.toInt()
-                val height = descriptor.short.toInt()
-                requireCstr(size in 1..2 * 1024 * 1024 && width in 1..2560 && height in 1..2560)
-                CstrPreview(width, height, metadataEnd, size)
-            } else {
-                null
-            }
-            payloadStart = metadataEnd + (cover?.size ?: 0)
-            requireCstr(payloadStart < fileSize)
+            cover = embeddedCover
+            payloadStart = metadataOffset + metaSize + (cover?.size ?: 0)
             val index = if (openRange != null) {
                 readAt(-1, indexOffset, indexSize.toLong()) { it.readBuffer(indexSize) }
             } else {
@@ -441,8 +423,10 @@ class CstrArchive(
         if (metadataSize > 0) JSONObject(readImageBytes(metadataOffset, metadataSize).decodeToString()) else null
 
     /** Returns the embedded cover, or an image from the first page of older archives. */
-    fun openCover(): InputStream {
-        val bytes = cover?.let { readWebpPreview(it) } ?: thumbnails.firstOrNull()?.let { readWebpPreview(it) }
+    fun openCover(): InputStream = cover?.let { readWebpPreview(it)?.inputStream() } ?: openCoverFallback()
+
+    private fun openCoverFallback(): InputStream {
+        val bytes = thumbnails.firstOrNull()?.let { readWebpPreview(it) }
         if (bytes != null) return bytes.inputStream()
 
         val first = chunks.first()
@@ -469,11 +453,7 @@ class CstrArchive(
 
     private fun readWebpPreview(preview: CstrPreview, pageIndex: Int = -1): ByteArray? {
         val bytes = readImageBytes(preview.offset, preview.size, pageIndex)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        return bytes.takeIf {
-            bounds.outMimeType == "image/webp" && bounds.outWidth == preview.width && bounds.outHeight == preview.height
-        }
+        return bytes.takeIf { matchesWebpPreview(preview, it) }
     }
 
     private fun readImageBytes(offset: Long, size: Int, pageIndex: Int = -1): ByteArray =
@@ -575,6 +555,66 @@ class CstrArchive(
             bitmap.recycle()
         }
     }
+    companion object {
+        const val COVER_HEADER_BYTES = HEADER_SIZE + COVER_DESCRIPTOR_SIZE
+
+        /** Reads an embedded cover without loading the page index unless a fallback is needed. */
+        fun openRemoteCover(fileSize: Long, read: (offset: Long, length: Int) -> ByteArray): InputStream {
+            requireCstr(fileSize > HEADER_SIZE)
+            val headerBytes = read(0, minOf(COVER_HEADER_BYTES.toLong(), fileSize).toInt())
+            val cover = DataInputStream(headerBytes.inputStream()).use { readCstrHeader(it, fileSize).cover }
+            cover?.let { preview ->
+                val bytes = read(preview.offset, preview.size)
+                if (matchesWebpPreview(preview, bytes)) return bytes.inputStream()
+            }
+            return CstrArchive(fileSize, { headerBytes.inputStream() }) { _, offset, length ->
+                read(offset, length.toInt()).inputStream()
+            }.openCoverFallback()
+        }
+    }
+}
+
+private fun readCstrHeader(input: DataInputStream, fileSize: Long): CstrHeader {
+    val header = input.readBuffer(HEADER_SIZE)
+    requireCstr(MAGIC.indices.all { header.get() == MAGIC[it] })
+    requireCstr(header.short.toInt() == 1)
+    val flags = header.short.toInt()
+    requireCstr(flags and (FLAG_THUMBNAILS or FLAG_COVER).inv() == 0)
+    val hasThumbnails = flags and FLAG_THUMBNAILS != 0
+    val hasCover = flags and FLAG_COVER != 0
+    val pageCount = header.int
+    val chunkCount = header.int
+    val indexOffset = header.long
+    val indexSize = header.int
+    val metadataSize = header.int.toLong() and 0xFFFFFFFFL
+    val pageIndexSize = PAGE_SIZE + if (hasThumbnails) THUMBNAIL_RECORD_SIZE else 0
+    requireCstr(
+        pageCount > 0 && chunkCount >= pageCount &&
+            indexOffset == (HEADER_SIZE + if (hasCover) COVER_DESCRIPTOR_SIZE else 0).toLong() &&
+            indexSize in 1..MAX_INDEX_SIZE &&
+            indexSize.toLong() == pageCount.toLong() * pageIndexSize + chunkCount.toLong() * CHUNK_SIZE,
+    )
+    val cover = if (hasCover) {
+        val descriptor = input.readBuffer(COVER_DESCRIPTOR_SIZE)
+        val offset = indexOffset + indexSize + metadataSize
+        requireCstr(descriptor.long == offset)
+        val size = descriptor.int
+        val width = descriptor.short.toInt()
+        val height = descriptor.short.toInt()
+        requireCstr(size in 1..2 * 1024 * 1024 && width in 1..2560 && height in 1..2560)
+        CstrPreview(width, height, offset, size)
+    } else {
+        null
+    }
+    return CstrHeader(hasThumbnails, pageCount, chunkCount, indexOffset, indexSize, metadataSize, cover).also {
+        requireCstr(it.payloadStart < fileSize)
+    }
+}
+
+private fun matchesWebpPreview(preview: CstrPreview, bytes: ByteArray): Boolean {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    return bounds.outMimeType == "image/webp" && bounds.outWidth == preview.width && bounds.outHeight == preview.height
 }
 
 private fun readThumbnailTable(index: ByteBuffer, pageCount: Int, start: Long, size: Long): List<CstrPreview> {

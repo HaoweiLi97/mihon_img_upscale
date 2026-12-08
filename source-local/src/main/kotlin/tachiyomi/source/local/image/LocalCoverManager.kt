@@ -9,9 +9,12 @@ import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import tachiyomi.core.common.storage.nameWithoutExtension
 import tachiyomi.core.common.util.system.ImageUtil
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.source.local.io.LocalBook
 import tachiyomi.source.local.io.LocalSourceFileSystem
+import tachiyomi.source.local.io.RemoteComicBook
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 
 private const val DEFAULT_COVER_NAME = "cover.jpg"
@@ -38,6 +41,29 @@ class LocalCoverManager(
             .filter { it.isFile && it.nameWithoutExtension.equals("cover", ignoreCase = true) }
             // Get the first actual image
             .firstOrNull { ImageUtil.isImage(it.name) { it.openInputStream() } }
+    }
+
+    suspend fun findRemote(book: RemoteComicBook): UniFile? {
+        if (!book.hasCstrCover) return null
+        val thumbnail = thumbnails.remoteThumbnailFile(book)
+        val covers = File(context.filesDir, "local-covers")
+        val cover = File(covers, thumbnail.name)
+        if (cover.length() > 0 && cover.lastModified() >= thumbnail.lastModified()) return UniFile.fromFile(cover)
+        val source = thumbnails.load(book) ?: return cover.takeIf { it.length() > 0 }?.let(UniFile::fromFile)
+        try {
+            covers.mkdirs()
+            val temporary = File.createTempFile("cover-", ".tmp", covers)
+            try {
+                source.copyTo(temporary, overwrite = true)
+                if (!temporary.renameTo(cover)) throw IOException("Unable to save remote CSTR cover")
+                cover.setLastModified(source.lastModified())
+            } finally {
+                temporary.delete()
+            }
+        } catch (e: IOException) {
+            logcat(throwable = e) { "Unable to keep remote CSTR cover" }
+        }
+        return cover.takeIf { it.length() > 0 }?.let(UniFile::fromFile) ?: UniFile.fromFile(source)
     }
 
     fun update(

@@ -126,6 +126,10 @@ import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.repository.TrackRepository
 import tachiyomi.i18n.MR
+import tachiyomi.source.local.LocalSource
+import tachiyomi.source.local.image.LocalCoverManager
+import tachiyomi.source.local.image.LocalThumbnailLoader
+import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.io.RemoteComicConnection
 import tachiyomi.source.local.io.RemoteComicLibrary
 import tachiyomi.source.local.io.RemoteComicProtocol
@@ -732,6 +736,56 @@ class WebDavDownloadIntegrationTest {
         assertTrue(root.walkTopDown().any { it.name == "001.png" && it.parentFile?.name == "Chapter 2" })
         assertFalse(root.walkTopDown().any { it.extension == "cstr" })
         assertArrayEquals(oldBytes, server.files[oldPath])
+    }
+
+    @Test
+    fun localComicsUseOnlyTheCstrHeaderAndCoverForRemoteThumbnails() = runBlocking {
+        val image = File(root, "cover.png").apply { writeBytes(comicPng(24, 32)) }
+        val archive = File(root, "cover-fixture.cstr").apply { createNewFile() }
+        writeCstrArchive(
+            root,
+            checkNotNull(UniFile.fromFile(archive)),
+            listOf(checkNotNull(UniFile.fromFile(image))),
+            JSONObject(),
+            null,
+        )
+        val bytes = archive.readBytes()
+        val descriptor = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val offset = descriptor.getLong(32).toInt()
+        val length = descriptor.getInt(40)
+        server.files["/reading/cover-fixture.cstr"] = bytes
+
+        val coverContext = object : ContextWrapper(context) {
+            override fun getCacheDir(): File = root
+            override fun getFilesDir(): File = root
+        }
+        val library = RemoteComicLibrary(coverContext, storage)
+        val connection = checkNotNull(
+            RemoteComicConnection.create(RemoteComicProtocol.WebDav, "${server.url}/reading/", "user", "pass"),
+        )
+        library.save(connection)
+        val url = library.bookUrl(connection, listOf("cover-fixture.cstr"), directory = false)
+        val book = checkNotNull(library.resolve(url))
+        val thumbnails = LocalThumbnailLoader(coverContext)
+        val thumbnail = checkNotNull(thumbnails.load(book))
+        val bitmap = checkNotNull(BitmapFactory.decodeFile(thumbnail.path))
+        try {
+            assertEquals(24, bitmap.width)
+            assertEquals(32, bitmap.height)
+        } finally {
+            bitmap.recycle()
+        }
+        assertEquals(listOf(0..47, offset until offset + length), server.fileRanges.toList())
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also(scopes::add)
+        val fileSystem = LocalSourceFileSystem(StorageManager(scope, coverContext, storage), storage, coverContext, library)
+        val source = LocalSource(coverContext, fileSystem, LocalCoverManager(coverContext, fileSystem, thumbnails))
+        val details = source.getMangaDetails(SManga.create().apply { this.url = url })
+        assertTrue(checkNotNull(details.thumbnail_url).contains("/local-covers/"))
+        assertEquals(2, server.fileGets.size)
+        assertTrue(thumbnail.delete())
+        assertEquals(details.thumbnail_url, source.getMangaDetails(SManga.create().apply { this.url = url }).thumbnail_url)
+        assertEquals(2, server.fileGets.size)
     }
 
     @Test

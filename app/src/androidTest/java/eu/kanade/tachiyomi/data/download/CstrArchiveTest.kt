@@ -108,6 +108,10 @@ class CstrArchiveTest {
             reads.clear()
             assertArrayEquals(sample.copyOfRange(178, 214), ranged.readStrip(0, 1))
             assertEquals(listOf(178L until 214L), reads)
+            val legacyCover = CstrArchive.openRemoteCover(sample.size.toLong()) { offset, length ->
+                sample.copyOfRange(offset.toInt(), offset.toInt() + length)
+            }.use { it.readBytes() }
+            assertArrayEquals(sample.copyOfRange(142, 178), legacyCover)
             val localFile = checkNotNull(UniFile.fromFile(file))
             assertEquals(listOf(localFile), LocalBook.visibleFiles(listOf(localFile)))
             val format = Format.valueOf(localFile) as Format.Cstr

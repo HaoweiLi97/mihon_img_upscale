@@ -39,6 +39,7 @@ import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.io.RemoteComicConnection
 import tachiyomi.source.local.io.RemoteComicLibrary
 import tachiyomi.source.local.io.RemoteComicProtocol
+import java.io.File
 import kotlin.coroutines.coroutineContext
 
 @AssistedInject
@@ -46,7 +47,7 @@ class LocalBrowserViewModel(
     @Assisted private val savedState: SavedStateHandle,
     private val fileSystem: LocalSourceFileSystem,
     val preferences: StoragePreferences,
-    val thumbnails: LocalThumbnailLoader,
+    private val thumbnails: LocalThumbnailLoader,
     private val remoteComics: RemoteComicLibrary,
     private val localSource: LocalSource,
     private val mangaRepository: MangaRepository,
@@ -189,6 +190,16 @@ class LocalBrowserViewModel(
         refresh()
     }
 
+    suspend fun loadThumbnail(entry: Entry): File? {
+        val file = entry.file
+        return if (file != null) {
+            withContext(Dispatchers.IO) { thumbnails.load(file) }
+        } else {
+            val book = remoteComics.resolve(entry.key) ?: return null
+            thumbnails.load(book, entry.modified)
+        }
+    }
+
     fun open(entry: Entry? = null, details: Boolean = false) {
         val current = state.value
         if (current.opening || current.loading) return
@@ -226,6 +237,9 @@ class LocalBrowserViewModel(
                 }
                 val manga = mangaRepository.insertNetworkManga(listOf(remote.toDomainManga(LocalSource.ID))).single()
                 if (details) {
+                    if (file == null && entry?.hasThumbnail == true) {
+                        updateMangaFromRemote(localSource, manga, fetchDetails = true, fetchChapters = false).getOrThrow()
+                    }
                     eventChannel.send(Event.Details(manga.id))
                 } else {
                     updateMangaFromRemote(localSource, manga, fetchDetails = true, fetchChapters = true).getOrThrow()
@@ -249,7 +263,9 @@ class LocalBrowserViewModel(
         val image: Boolean,
         val modified: Long,
         val key: String,
-    )
+    ) {
+        val hasThumbnail: Boolean get() = file != null || (!directory && name.endsWith(".cstr", ignoreCase = true))
+    }
 
     data class State(
         val loading: Boolean = true,

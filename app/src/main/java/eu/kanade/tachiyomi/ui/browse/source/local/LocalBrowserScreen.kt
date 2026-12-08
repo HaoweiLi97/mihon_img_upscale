@@ -59,8 +59,6 @@ import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.ArrowUpward
 import mihon.icons.materialsymbols.rounded.Folder
@@ -72,7 +70,6 @@ import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
-import tachiyomi.source.local.image.LocalThumbnailLoader
 import java.io.File
 
 class LocalBrowserScreen : Screen() {
@@ -258,10 +255,8 @@ class LocalBrowserScreen : Screen() {
                                             )
                                         },
                                         thumbnail = {
-                                            if (thumbnails &&
-                                                entry.file != null
-                                            ) {
-                                                LocalThumbnail(entry, viewModel.thumbnails)
+                                            if (thumbnails && entry.hasThumbnail) {
+                                                LocalThumbnail(entry, viewModel)
                                             }
                                         },
                                         onClick = {
@@ -300,10 +295,9 @@ class LocalBrowserScreen : Screen() {
 }
 
 @Composable
-private fun LocalThumbnail(entry: LocalBrowserViewModel.Entry, loader: LocalThumbnailLoader) {
-    val file = entry.file ?: return
+private fun LocalThumbnail(entry: LocalBrowserViewModel.Entry, viewModel: LocalBrowserViewModel) {
     val thumbnail by produceState<File?>(null, entry.key, entry.modified) {
-        value = withContext(Dispatchers.IO) { loader.load(file) }
+        value = viewModel.loadThumbnail(entry)
     }
     thumbnail?.let {
         AsyncImage(
