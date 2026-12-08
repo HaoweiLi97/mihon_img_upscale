@@ -86,6 +86,7 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
         private val validator: ArchiveValidator?,
         private val prefix: ByteArray,
     ) : RemoteArchiveSource {
+        override val cacheVersion: String? = validator?.ifRange
         private val lock = Any()
         private val calls = mutableSetOf<Call>()
         private var closed = false

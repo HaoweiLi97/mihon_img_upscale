@@ -19,6 +19,7 @@ internal class BufferedRemoteArchive(
     }
 
     val size: Long get() = source.size
+    val cacheVersion: String? get() = source.cacheVersion
 
     private val blocks = LinkedHashMap<Long, ByteArray>(MAX_BLOCKS, 0.75f, true)
     private var closed = false

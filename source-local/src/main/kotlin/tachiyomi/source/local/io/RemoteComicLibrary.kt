@@ -151,6 +151,8 @@ class RemoteComicBook internal constructor(
     private val path: List<String>,
     val directory: Boolean,
 ) {
+    val cacheIdentity: String get() = library.bookUrl(connection, path, directory)
+
     val title: String
         get() {
             val name = path.lastOrNull()

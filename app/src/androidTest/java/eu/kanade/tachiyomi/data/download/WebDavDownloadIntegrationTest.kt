@@ -749,6 +749,7 @@ class WebDavDownloadIntegrationTest {
         )
         val encodedPath = "/reading/Comic%20One.CSTR"
         server.files[encodedPath] = fixture.readBytes()
+        server.rangeEtag = "\"${java.util.UUID.randomUUID()}\""
         server.directoryListing = """
             <d:multistatus xmlns:d="DAV:">
                 <d:response><d:href>$encodedPath</d:href>
@@ -771,7 +772,7 @@ class WebDavDownloadIntegrationTest {
         val url = library.bookUrl(connection, listOf(entry.name), directory = false)
         val book = checkNotNull(library.resolve(url))
         assertEquals("Comic One", book.title)
-        val loader = RemoteComicPageLoader(context, book, this)
+        val loader = RemoteComicPageLoader(context, book, this, graph.chapterCache)
         try {
             val pages = loader.getPages()
             assertEquals(3, pages.size)
@@ -808,6 +809,16 @@ class WebDavDownloadIntegrationTest {
         } finally {
             loader.recycle()
         }
+
+        val reopened = RemoteComicPageLoader(context, book, this, graph.chapterCache)
+        try {
+            val before = server.fileRanges.size
+            val pages = reopened.getPages()
+            assertArrayEquals(middle.readBytes(), checkNotNull(pages[1].stream)().use { it.readBytes() })
+            assertEquals("Only the archive probe is needed after reopening", listOf(0..65535), server.fileRanges.drop(before))
+        } finally {
+            reopened.recycle()
+        }
     }
 
     @Test
@@ -832,7 +843,7 @@ class WebDavDownloadIntegrationTest {
         )
         library.save(connection)
         val book = checkNotNull(library.resolve(library.bookUrl(connection, listOf("Comic.cbz"), directory = false)))
-        val loader = RemoteComicPageLoader(context, book, this)
+        val loader = RemoteComicPageLoader(context, book, this, graph.chapterCache)
         try {
             val pages = loader.getPages()
             assertEquals(3, pages.size)
@@ -2340,6 +2351,7 @@ private class DavTestServer : AutoCloseable {
     val images = AtomicInteger()
     val fileGets = java.util.concurrent.ConcurrentLinkedQueue<String>()
     val fileRanges = ConcurrentLinkedQueue<IntRange>()
+    @Volatile var rangeEtag: String? = null
     val conditionedPuts = AtomicInteger()
     val deletedCollections = java.util.concurrent.ConcurrentLinkedQueue<String>()
     val releaseLookups = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -2553,7 +2565,7 @@ private class DavTestServer : AutoCloseable {
             socket,
             206,
             bytes.copyOfRange(start, end + 1),
-            additionalHeaders = listOf("Content-Range: bytes $start-$end/${bytes.size}"),
+            additionalHeaders = listOfNotNull("Content-Range: bytes $start-$end/${bytes.size}", rangeEtag?.let { "ETag: $it" }),
         )
     }
 

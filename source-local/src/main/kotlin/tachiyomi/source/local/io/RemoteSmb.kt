@@ -65,11 +65,18 @@ internal class RemoteSmb {
 
     fun openArchive(connection: RemoteComicConnection, path: List<String>): RemoteArchiveSource =
         openFile(connection, path, longLived = true) { file, resources ->
-            val fileSize = file.length
+            val info = file.fileInformation
+            val fileSize = info.standardInformation.endOfFile
             if (fileSize < 0L) throw IOException("Invalid SMB archive size")
 
             object : RemoteArchiveSource {
                 override val size = fileSize
+                override val cacheVersion: String? = info.basicInformation.let { basic ->
+                    val modified = basic.lastWriteTime.windowsTimeStamp
+                    val changed = basic.changeTime.windowsTimeStamp
+                    if (modified == 0L || changed == 0L) null else
+                        "${info.internalInformation.indexNumber}:${basic.creationTime.windowsTimeStamp}:$modified:$changed"
+                }
                 // SMBJ sends each positional read separately. Closing must wait for active reads.
                 private val lifecycleLock = ReentrantReadWriteLock(true)
                 private var closed = false

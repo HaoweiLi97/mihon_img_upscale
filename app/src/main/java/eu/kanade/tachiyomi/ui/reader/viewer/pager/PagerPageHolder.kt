@@ -5,6 +5,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.pager
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
@@ -12,7 +13,9 @@ import android.graphics.drawable.Drawable
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.graphics.applyCanvas
 import androidx.core.graphics.createBitmap
@@ -120,6 +123,7 @@ class PagerPageHolder(
     private var pageSpreadRetryJob: Job? = null
     private var hasReceivedSelection = false
     private var hasLoadedImage = false
+    private var revisitImage: ImageView? = null
 
     private val readerPreferences by lazy { Injekt.get<ReaderPreferences>() }
     private val leftStatusView by lazy { createHalfStatusView(Gravity.BOTTOM or Gravity.START) }
@@ -166,6 +170,7 @@ class PagerPageHolder(
         halfStatusJob = null
         pageSpreadRetryJob?.cancel()
         pageSpreadRetryJob = null
+        removeRevisitImage()
         // Region decoders own native allocations that otherwise wait for finalization.
         recycle()
     }
@@ -282,9 +287,13 @@ class PagerPageHolder(
 
         val streamFn = page.stream ?: return
         val streamFn2 = extraPage?.stream
+        val cstr = remoteLoader?.cstrLoader()?.takeIf {
+            extraPage == null && page !is InsertPage && page.firstHalf == null && !viewer.config.imageCropBorders
+        }
 
         // A remote page can have a stream ready before its image bytes have arrived.
-        val showReadProgress = remoteLoader != null && !hasLoadedImage
+        if (!hasLoadedImage) cstr?.revisitPreview(page.index)?.let(::showRevisitImage)
+        val showReadProgress = remoteLoader != null && !hasLoadedImage && revisitImage == null
         if (showReadProgress) {
             setLoading()
             progressIndicator?.setProgress(0)
@@ -292,7 +301,14 @@ class PagerPageHolder(
 
         try {
             val renderedPage = withIOContext {
-                if (remoteLoader == null) renderPage() else runInterruptible { renderPage() }
+                val rendered = if (remoteLoader == null) renderPage() else runInterruptible { renderPage() }
+                if (cstr != null && cstr.revisitPreview(page.index) == null &&
+                    !rendered.isAnimated && rendered.splitPages.isEmpty()
+                ) {
+                    runCatching { createRevisitPreview(rendered.source) }.getOrNull()
+                        ?.let { cstr.putRevisitPreview(page.index, it) }
+                }
+                rendered
             }
             withContext(Dispatchers.Main) {
                 setImage(
@@ -307,6 +323,7 @@ class PagerPageHolder(
                     ),
                     streamFn.takeUnless { usesTransformedEnhancedDisplay() },
                 )
+                revisitImage?.bringToFront()
                 if (!renderedPage.isAnimated) {
                     pageBackground = renderedPage.background
                 }
@@ -323,6 +340,7 @@ class PagerPageHolder(
         } catch (e: Throwable) {
             if (remoteLoader != null && (!coroutineContext.isActive || remoteLoader.isRecycled)) {
                 progressIndicator?.hide()
+                removeRevisitImage()
                 return
             }
             logcat(LogPriority.ERROR, e)
@@ -330,6 +348,30 @@ class PagerPageHolder(
                 setError(e)
             }
         }
+    }
+
+    private fun createRevisitPreview(source: BufferedSource): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        source.peek().inputStream().use { BitmapFactory.decodeStream(it, null, options) }
+        val size = max(options.outWidth, options.outHeight)
+        if (size <= 0) return null
+        options.inJustDecodeBounds = false
+        options.inSampleSize = Integer.highestOneBit((size / 512).coerceAtLeast(1))
+        return source.peek().inputStream().use { BitmapFactory.decodeStream(it, null, options) }
+    }
+
+    private fun showRevisitImage(bitmap: Bitmap) {
+        if (revisitImage != null) return
+        revisitImage = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setImageBitmap(bitmap)
+            addView(this, MATCH_PARENT, MATCH_PARENT)
+        }
+    }
+
+    private fun removeRevisitImage() {
+        revisitImage?.let(::removeView)
+        revisitImage = null
     }
 
     private fun renderPage(): RenderedPage {
@@ -1142,11 +1184,13 @@ class PagerPageHolder(
      * Called when the page has an error.
      */
     private fun setError(error: Throwable?) {
+        removeRevisitImage()
         progressIndicator?.hide()
         showErrorLayout(error)
     }
 
     override fun onImageLoaded() {
+        removeRevisitImage()
         hasLoadedImage = true
         // The initial selection may arrive before ViewPager exposes this holder.
         // Restore both enhancement targets before the first displayed frame releases the worker.

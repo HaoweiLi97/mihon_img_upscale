@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.loader
 
 import android.content.Context
 import com.hippo.unifile.UniFile
+import eu.kanade.tachiyomi.data.cache.ChapterCache
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +24,7 @@ internal class RemoteComicPageLoader(
     private val context: Context,
     private val book: RemoteComicBook,
     private val appScope: CoroutineScope,
+    private val chapterCache: ChapterCache,
 ) : PageLoader() {
     override var isLocal: Boolean = true
     private val loadMutex = Mutex()
@@ -70,7 +72,7 @@ internal class RemoteComicPageLoader(
         }
         return openWith(source) {
             when (extension) {
-                "cstr" -> CstrPageLoader(source)
+                "cstr" -> CstrPageLoader(source, chapterCache, book.cacheIdentity)
                 "epub" -> {
                     val reader = ArchiveReader(source.size, ArchiveReader.StreamFormat.Zip, source::read)
                     try {
@@ -106,6 +108,8 @@ internal class RemoteComicPageLoader(
         val loader = synchronized(this) { opened?.loader }
         loader?.onPageSelected(page)
     }
+
+    internal fun cstrLoader(): CstrPageLoader? = synchronized(this) { opened?.loader as? CstrPageLoader }
 
     override fun recycle() {
         val archive = synchronized(this) {
