@@ -1,9 +1,13 @@
 package eu.kanade.tachiyomi.ui.reader.loader
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import tachiyomi.source.local.io.RemoteArchiveSource
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
 
 /** Shares a bounded cache between the archive index, page reads, and previews. */
 internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : Closeable {
@@ -34,6 +38,82 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
         }
     }
 
+    fun openPageRange(offset: Long, length: Long): InputStream {
+        require(offset in 0..size && length in 0..(size - offset))
+        return object : InputStream() {
+            private val end = offset + length
+            private val windowSize = if (length in (MIN_PARALLEL_BYTES + 1)..PAGE_RANGE_SIZE) {
+                (length + 1) / 2
+            } else {
+                PAGE_RANGE_SIZE
+            }
+            private val pending = ArrayDeque<FutureTask<ByteArray>>(PAGE_READ_AHEAD)
+            private var nextOffset = offset
+            private var window = ByteArray(0)
+            private var position = 0
+
+            override fun read(): Int {
+                if (!hasData()) return -1
+                return window[position++].toInt() and 0xFF
+            }
+
+            override fun read(data: ByteArray, start: Int, length: Int): Int {
+                require(start >= 0 && length >= 0 && start <= data.size - length)
+                if (length == 0) return 0
+                if (!hasData()) return -1
+                val count = minOf(length, window.size - position)
+                window.copyInto(data, start, position, position + count)
+                position += count
+                return count
+            }
+
+            private fun hasData(): Boolean {
+                if (position < window.size) return true
+                queueWindows()
+                val request = pending.firstOrNull() ?: return false
+                window = try {
+                    request.get()
+                } catch (error: ExecutionException) {
+                    throw error.cause ?: error
+                }
+                pending.removeFirst()
+                queueWindows()
+                position = 0
+                return true
+            }
+
+            private fun queueWindows() {
+                while (pending.size < PAGE_READ_AHEAD && nextOffset < end) {
+                    val start = nextOffset
+                    val count = minOf(windowSize, end - start).toInt()
+                    nextOffset += count
+                    val request = FutureTask { ByteArray(count).also { readPageWindow(start, it) } }
+                    pending.addLast(request)
+                    pageRangeExecutor.execute(request)
+                }
+            }
+
+            override fun close() {
+                pending.forEach { it.cancel(true) }
+                pending.clear()
+            }
+        }
+    }
+
+    private fun readPageWindow(offset: Long, data: ByteArray) {
+        synchronized(blocks) {
+            if (closed) throw IOException("Remote archive is closed")
+            val blockOffset = offset / BLOCK_SIZE * BLOCK_SIZE
+            val cached = blocks[blockOffset]
+            val start = (offset - blockOffset).toInt()
+            if (cached != null && data.size <= cached.size - start) {
+                cached.copyInto(data, startIndex = start, endIndex = start + data.size)
+                return
+            }
+        }
+        readFromSource(offset, data)
+    }
+
     private fun read(offset: Long, data: ByteArray, start: Int, length: Int): Int {
         require(offset >= 0 && start >= 0 && length >= 0 && start <= data.size - length)
         val count = (size - offset).coerceIn(0, length.toLong()).toInt()
@@ -56,14 +136,18 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
             blocks[offset]?.let { return it }
         }
         val bytes = ByteArray(minOf(BLOCK_SIZE.toLong(), size - offset).toInt())
-        if (source.read(offset, bytes, bytes.size) != bytes.size) {
-            throw IOException("Remote archive ended before its reported size")
-        }
+        readFromSource(offset, bytes)
         return synchronized(blocks) {
             if (closed) throw IOException("Remote archive is closed")
             blocks.getOrPut(offset) { bytes }.also {
                 if (blocks.size > MAX_BLOCKS) blocks.remove(blocks.keys.first())
             }
+        }
+    }
+
+    private fun readFromSource(offset: Long, data: ByteArray) {
+        if (source.read(offset, data, data.size) != data.size) {
+            throw IOException("Remote archive ended before its reported size")
         }
     }
 
@@ -79,5 +163,9 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
     private companion object {
         const val BLOCK_SIZE = 256 * 1024
         const val MAX_BLOCKS = 8
+        const val PAGE_RANGE_SIZE = 2L * 1024 * 1024
+        const val MIN_PARALLEL_BYTES = 1024L * 1024
+        const val PAGE_READ_AHEAD = 2
+        val pageRangeExecutor = Dispatchers.IO.limitedParallelism(4).asExecutor()
     }
 }

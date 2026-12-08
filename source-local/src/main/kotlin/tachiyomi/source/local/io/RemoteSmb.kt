@@ -18,6 +18,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 internal class RemoteSmb {
     private val client by lazy { createClient(socketTimeoutSeconds = 25) }
@@ -67,13 +70,14 @@ internal class RemoteSmb {
 
             object : RemoteArchiveSource {
                 override val size = fileSize
+                // SMBJ sends each positional read separately. Closing must wait for active reads.
+                private val lifecycleLock = ReentrantReadWriteLock(true)
                 private var closed = false
 
-                @Synchronized
-                override fun read(offset: Long, data: ByteArray, length: Int): Int {
+                override fun read(offset: Long, data: ByteArray, length: Int): Int = lifecycleLock.read {
                     require(offset >= 0L && length in 0..data.size)
                     if (closed) throw IOException("SMB archive is closed")
-                    if (offset >= size) return 0
+                    if (offset >= size) return@read 0
 
                     val count = minOf(length.toLong(), size - offset).toInt()
                     var filled = 0
@@ -86,12 +90,11 @@ internal class RemoteSmb {
                     } catch (error: SMBRuntimeException) {
                         throw IOException("SMB archive read failed", error)
                     }
-                    return filled
+                    filled
                 }
 
-                @Synchronized
-                override fun close() {
-                    if (closed) return
+                override fun close() = lifecycleLock.write {
+                    if (closed) return@write
                     closed = true
                     resources.close()
                 }

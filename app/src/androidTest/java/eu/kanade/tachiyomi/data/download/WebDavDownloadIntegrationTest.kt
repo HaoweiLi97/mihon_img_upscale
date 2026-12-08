@@ -143,6 +143,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
@@ -777,6 +778,31 @@ class WebDavDownloadIntegrationTest {
             assertArrayEquals(image.readBytes(), checkNotNull(pages.first().stream)().use { it.readBytes() })
             assertArrayEquals(last.readBytes(), checkNotNull(pages.last().stream)().use { it.readBytes() })
             assertPartialArchiveReads(encodedPath, fixture.length())
+
+            val middleStream = checkNotNull(pages[1].stream)
+            val middleBytes = middle.readBytes()
+            val rangesBeforeMiddle = server.fileRanges.size
+            val bothMiddleRangesArrived = CountDownLatch(2)
+            server.beforeFileRange = {
+                bothMiddleRangesArrived.countDown()
+                if (bothMiddleRangesArrived.await(5, TimeUnit.SECONDS)) null else 503
+            }
+            try {
+                assertArrayEquals(middleBytes, middleStream().use { it.readBytes() })
+            } finally {
+                server.beforeFileRange = null
+            }
+            val rangesAfterMiddle = server.fileRanges.size
+            assertEquals(
+                "Expected two concurrent ranges for the 3 MiB middle page",
+                2,
+                rangesAfterMiddle - rangesBeforeMiddle,
+            )
+
+            val getsAfterMiddle = server.fileGets.size
+            assertArrayEquals(middleBytes, middleStream().use { it.readBytes() })
+            assertEquals("Revisiting the page should use the cached original", getsAfterMiddle, server.fileGets.size)
+            assertEquals(rangesAfterMiddle, server.fileRanges.size)
             assertEquals("another-account", downloads.cloudSyncUsername().get())
         } finally {
             loader.recycle()
@@ -2330,6 +2356,8 @@ private class DavTestServer : AutoCloseable {
 
     @Volatile var fileGetFailure: Int? = null
 
+    @Volatile var beforeFileRange: (() -> Int?)? = null
+
     @Volatile var beforeHead: ((String) -> Int?)? = null
 
     @Volatile var beforeMkcol: ((String) -> Int)? = null
@@ -2515,6 +2543,10 @@ private class DavTestServer : AutoCloseable {
             return
         }
         val end = minOf(requestedEnd, bytes.lastIndex)
+        beforeFileRange?.invoke()?.let { code ->
+            respond(socket, code)
+            return
+        }
         fileRanges += start..end
         respond(
             socket,

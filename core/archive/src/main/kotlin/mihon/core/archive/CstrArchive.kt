@@ -331,7 +331,11 @@ private fun Bitmap.encodeWebp(quality: Int): ByteArray {
     }.toByteArray()
 }
 
-class CstrArchive(fileSize: Long, private val openStream: () -> InputStream) {
+class CstrArchive(
+    fileSize: Long,
+    private val openStream: () -> InputStream,
+    private val openPageRange: ((offset: Long, length: Long) -> InputStream)? = null,
+) {
     constructor(file: UniFile) : this(file.length(), file::openInputStream)
 
     private val pages: List<CstrPage>
@@ -470,20 +474,25 @@ class CstrArchive(fileSize: Long, private val openStream: () -> InputStream) {
             input.readBytes(size)
         }
 
-    fun openPage(index: Int): InputStream {
+    fun openPage(index: Int): InputStream = readPage(index).inputStream()
+
+    fun readPage(index: Int): ByteArray {
         val page = pages[index]
         val first = chunks[page.firstChunk]
-        return DataInputStream(openStream()).use { input ->
-            input.skipFully(payloadStart + first.offset)
+        val last = chunks[page.firstChunk + page.chunkCount - 1]
+        val offset = payloadStart + first.offset
+        val range = openPageRange?.invoke(offset, last.offset + last.size - first.offset)
+        return DataInputStream(range ?: openStream()).use { input ->
+            if (range == null) input.skipFully(offset)
             if (page.chunkCount == 1) {
-                input.readBytes(first.size).inputStream()
+                input.readBytes(first.size)
             } else {
                 readChunkedPage(input, page)
             }
         }
     }
 
-    private fun readChunkedPage(input: DataInputStream, page: CstrPage): InputStream {
+    private fun readChunkedPage(input: DataInputStream, page: CstrPage): ByteArray {
         val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(bitmap)
@@ -522,7 +531,7 @@ class CstrArchive(fileSize: Long, private val openStream: () -> InputStream) {
                 ) {
                     throw IOException("Unable to read CSTR page")
                 }
-            }.toByteArray().inputStream()
+            }.toByteArray()
         } finally {
             bitmap.recycle()
         }

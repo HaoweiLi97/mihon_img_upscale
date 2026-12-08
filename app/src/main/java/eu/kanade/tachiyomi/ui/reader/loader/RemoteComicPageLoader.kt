@@ -67,7 +67,9 @@ internal class RemoteComicPageLoader(
         val source = BufferedRemoteArchive(book.openArchive())
         return openWith(source) {
             when (extension) {
-                "cstr" -> CstrPageLoader { CstrArchive(source.size, source::openStream) }
+                "cstr" -> CstrPageLoader(cacheOriginalPages = true) {
+                    CstrArchive(source.size, source::openStream, source::openPageRange)
+                }
                 "epub" -> {
                     val reader = ArchiveReader(source.size, ArchiveReader.StreamFormat.Zip, source::read)
                     try {

@@ -21,6 +21,7 @@ import androidx.core.view.isVisible
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.ui.reader.loader.RemoteComicPageLoader
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
@@ -60,6 +61,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.math.max
 import kotlin.math.min
@@ -116,6 +118,7 @@ class PagerPageHolder(
     private var halfStatusJob: Job? = null
     private var pageSpreadRetryJob: Job? = null
     private var hasReceivedSelection = false
+    private var hasLoadedImage = false
 
     private val readerPreferences by lazy { Injekt.get<ReaderPreferences>() }
     private val leftStatusView by lazy { createHalfStatusView(Gravity.BOTTOM or Gravity.START) }
@@ -227,7 +230,7 @@ class PagerPageHolder(
                     }
                     s1 == Page.State.Queue || s2 == Page.State.Queue -> setQueued()
                     s1 == Page.State.LoadPage || s2 == Page.State.LoadPage -> setLoading()
-                    s1 == Page.State.Ready && s2 == Page.State.Ready -> setImage()
+                    s1 == Page.State.Ready && s2 == Page.State.Ready -> setImage(loader as? RemoteComicPageLoader)
                 }
             }
         }
@@ -263,13 +266,20 @@ class PagerPageHolder(
     /**
      * Called when the page is ready.
      */
-    private suspend fun setImage() {
+    private suspend fun setImage(remoteLoader: RemoteComicPageLoader?) {
         progressIndicator?.setProgress(100)
         refreshEnhancementTargets()
         awaitCombinedPageLayoutIfNeeded()
 
         val streamFn = page.stream ?: return
         val streamFn2 = extraPage?.stream
+
+        // A remote page can have a stream ready before its image bytes have arrived.
+        val showReadProgress = remoteLoader != null && !hasLoadedImage
+        if (showReadProgress) {
+            setLoading()
+            progressIndicator?.setProgress(0)
+        }
 
         try {
             val renderedPage = withIOContext {
@@ -323,8 +333,13 @@ class PagerPageHolder(
                 insertSplitPagesAfterDisplay(renderedPage.splitPages)
             }
         } catch (_: CancellationException) {
+            if (showReadProgress) progressIndicator?.hide()
             return
         } catch (e: Throwable) {
+            if (remoteLoader != null && (!coroutineContext.isActive || remoteLoader.isRecycled)) {
+                progressIndicator?.hide()
+                return
+            }
             logcat(LogPriority.ERROR, e)
             withContext(Dispatchers.Main) {
                 setError(e)
@@ -1119,6 +1134,7 @@ class PagerPageHolder(
     }
 
     override fun onImageLoaded() {
+        hasLoadedImage = true
         // The initial selection may arrive before ViewPager exposes this holder.
         // Restore both enhancement targets before the first displayed frame releases the worker.
         if (!hasReceivedSelection && viewer.isSelectedHolder(this)) {
