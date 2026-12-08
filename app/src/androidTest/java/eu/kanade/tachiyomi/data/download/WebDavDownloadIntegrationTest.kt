@@ -105,7 +105,9 @@ import org.junit.runner.RunWith
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.AndroidPreferenceStore
 import tachiyomi.core.common.storage.FolderProvider
+import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.category.repository.CategoryRepository
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.model.Chapter
@@ -736,6 +738,53 @@ class WebDavDownloadIntegrationTest {
         assertTrue(root.walkTopDown().any { it.name == "001.png" && it.parentFile?.name == "Chapter 2" })
         assertFalse(root.walkTopDown().any { it.extension == "cstr" })
         assertArrayEquals(oldBytes, server.files[oldPath])
+    }
+
+    @Test
+    fun queuedCstrUsesTheParticipatingCategoryAndKeepsLegacyCopiesReadable() = runBlocking {
+        downloads.chapterArchiveFormat().set(ChapterArchiveFormat.CSTR)
+        val initial = createDownloader()
+        initial.downloader.queueChapters(manga, chapters, autoStart = false)
+        assertTrue(initial.downloader.start())
+        await { initial.downloader.queueState.value.isEmpty() && !initial.downloader.isRunning }
+        initial.scope.coroutineContext.job.cancelAndJoin()
+
+        downloads.saveCloudSyncWebDavConnection(server.url, "user", "pass")
+        downloads.cloudSyncDestination().set("/target")
+        downloads.remoteSyncCategories().set(setOf("5"))
+        val target = checkNotNull(downloads.cloudSyncTargetId())
+        val (first, second) = chapters
+        val oldDirectory = ownedCloudMangaDirectory("/target", manga.source, manga.url)
+        val firstArchive = root.walkTopDown().single { it.name == "Chapter 1.cstr" }
+        val legacyBytes = firstArchive.readBytes()
+        server.files["$oldDirectory/${firstArchive.name.replace(" ", "%20")}"] = legacyBytes
+        val secondArchive = root.walkTopDown().single { it.name == "Chapter 2.cstr" }
+        DownloadStore(context, sourceManager, graph.json, GetManga(mangaRepo), GetChapter(chapterRepo)).saveUpload(
+            CloudUploadRecord(
+                manga.id,
+                second.id,
+                target,
+                oldDirectory,
+                checkNotNull(UniFile.fromFile(secondArchive)).uri.toString(),
+                secondArchive.name,
+            ),
+        )
+        val categories = GetCategories(
+            testRepository<CategoryRepository> { method, _ ->
+                check(method == "getCategoriesByMangaId")
+                listOf(Category(8, "Other", 0, 0), Category(5, "My shelf", 1, 0))
+            },
+        )
+        val (_, downloader) = createDownloader(categoryLookup = categories)
+        awaitCloudUploads(downloader) { downloads.isChapterUploadedToCloud(second.id, target) }
+        val uploadedPath = URI(server.files.keys.single { it.endsWith("Chapter%202.cstr") }).path
+        assertTrue(uploadedPath.startsWith("/target/My shelf/DAV fixture ("))
+
+        assertTrue(firstArchive.delete())
+        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(first), autoStart = false).skipped)
+        val restored = checkNotNull(downloader.openSyncedChapterArchive(manga, first, source))
+        assertArrayEquals(legacyBytes, restored.openInputStream().use { it.readBytes() })
+        assertTrue(restored.delete())
     }
 
     @Test
@@ -1666,7 +1715,7 @@ class WebDavDownloadIntegrationTest {
         assertTrue(downloads.isChapterUploadedToCloud(first.id, target))
         assertFalse(downloads.isChapterUploadedToCloud(chapters.last().id, target))
         assertEquals(setOf("$target:${manga.id}:$remoteFolder"), downloads.remoteSyncMangaFolders().get())
-        assertEquals(listOf("PROPFIND", "PROPFIND", "PROPFIND"), server.releaseLookups.toList())
+        assertEquals(List(4) { "PROPFIND" }, server.releaseLookups.toList())
         assertEquals(listOf(remotePath), server.fileGets.toList())
         assertEquals(0, server.conditionedPuts.get())
 
@@ -2265,6 +2314,7 @@ class WebDavDownloadIntegrationTest {
     private fun createDownloader(
         libraryPreferences: LibraryPreferences = graph.libraryPreferences,
         processUploads: Boolean = false,
+        categoryLookup: GetCategories = graph.getCategories,
         onUploadScheduled: (Boolean) -> Unit = {},
     ): DownloaderFixture {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
@@ -2275,7 +2325,7 @@ class WebDavDownloadIntegrationTest {
             manager,
             libraryPreferences,
             downloads,
-            graph.getCategories,
+            categoryLookup,
             GetChaptersByMangaId(chapterRepo),
         )
         val cache = DownloadCache(scope, context, provider, sourceManager, manager)

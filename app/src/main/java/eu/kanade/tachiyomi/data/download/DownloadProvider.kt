@@ -69,9 +69,9 @@ class DownloadProvider(
             createMangaDir(manga.title, source, category)
         }
 
-    suspend fun getMangaCategoryDirName(manga: Manga): String {
+    suspend fun getMangaCategoryDirName(manga: Manga, preferredCategoryIds: Set<String> = emptySet()): String {
         val categoryName = getCategories.await(manga.id)
-            .minWithOrNull(compareBy({ it.order }, { it.id }))
+            .minWithOrNull(compareBy({ it.id.toString() !in preferredCategoryIds }, { it.order }, { it.id }))
             ?.name
             ?: context.stringResource(MR.strings.label_default)
         return getCategoryDirName(categoryName)

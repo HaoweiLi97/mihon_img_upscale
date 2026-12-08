@@ -717,8 +717,18 @@ class Downloader(
             }
             jobs.forEach { it.join() }
             check(cloudSyncTargetOrNull() == target) { "Cloud storage settings changed" }
-            // Legacy folders could contain archives from multiple works and are never removed as a collection.
-            cloudSyncService.storage(target.config).deleteMangaCollection(directory)
+            val storage = cloudSyncService.storage(target.config)
+            val prefix = "${target.id}:${manga.id}:"
+            val folders = downloadPreferences.remoteSyncMangaFolders().get()
+            val historical = folders.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+            val legacyOwned = legacyOwnedCloudDirectory(manga, target)
+            val folderSuffix = cloudMangaDirectorySuffix(manga.source, manga.url)
+            // Only delete collections that belong to this work. Older title-only folders may be shared.
+            (listOf(directory) + historical).distinct().filter { folder ->
+                isInSyncDestination(folder, target) &&
+                    (folder == legacyOwned || folder.substringAfterLast('/').endsWith(folderSuffix)) &&
+                    !isRemoteMangaFolderShared(folder, target.id, prefix, folders)
+            }.forEach { storage.deleteMangaCollection(it) }
 
             withContext(NonCancellable) {
                 uploadLock.withLock {
@@ -854,7 +864,8 @@ class Downloader(
         val legacyDirectories = if (legacy.isEmpty()) {
             emptyList()
         } else {
-            historicalDirectories + cloudRemoteDirectory(manga, target) + legacyCloudRemoteDirectories(manga, source, target)
+            historicalDirectories + cloudRemoteDirectory(manga, target) + legacyOwnedCloudDirectory(manga, target) +
+                legacyCloudRemoteDirectories(manga, source, target)
         }
         val directories = (candidates.mapNotNull { uploads[it.chapter.id]?.directory } + legacyDirectories).distinct()
         val legacyNames = if (legacy.isEmpty()) {
@@ -1299,6 +1310,7 @@ class Downloader(
         val missingById = missing.associateBy { it.id }
         val prefix = "${target.id}:${manga.id}:"
         val currentDirectory = cloudRemoteDirectory(manga, target)
+        val legacyOwnedDirectory = legacyOwnedCloudDirectory(manga, target)
         val legacySourceDirectory = cloudRemoteDirectoryPath(
             target.destination,
             null,
@@ -1311,6 +1323,7 @@ class Downloader(
         }
         val directories = buildSet {
             add(currentDirectory)
+            add(legacyOwnedDirectory)
             recordedFolders.filter { it.startsWith(prefix) }.forEach { add(it.removePrefix(prefix)) }
             addAll(legacyCloudRemoteDirectories(manga, source, target))
         }.filter { folder ->
@@ -1331,7 +1344,7 @@ class Downloader(
                         val size = listing[name] ?: storage.lookupRemoteFileSize(directory, name)
                         if (size == null || size <= 0) continue
                         val candidate = CloudChapterUpload(directory, name, size)
-                        if (directory != currentDirectory) {
+                        if (directory != currentDirectory && directory != legacyOwnedDirectory) {
                             val readable = isReadableLegacyChapter(
                                 storage,
                                 candidate,
@@ -1641,6 +1654,7 @@ class Downloader(
         val currentDirectory = cloudRemoteDirectory(manga, target)
         val directories = buildSet {
             add(currentDirectory)
+            if (upload == null) add(legacyOwnedCloudDirectory(manga, target))
             if (marked) {
                 recordedFolders.filter { it.startsWith(prefix) }.forEach { add(it.removePrefix(prefix)) }
                 if (upload == null) addAll(legacyCloudRemoteDirectories(manga, source, target))
@@ -1648,15 +1662,13 @@ class Downloader(
         }
         val names = (upload?.let { listOf(it.fileName) } ?: provider.getChapterLookupNames(chapter))
             .filter(::isCloudArchiveName)
+            .toSet()
         if (names.isEmpty()) return null
         val storage = cloudSyncService.storage(target.config)
-        val listing = if (!marked) storage.listRemoteFileSizes(currentDirectory, names.toSet()) else null
         val locations = buildSet {
             upload?.let { add(it.directory to it.fileName) }
             for (directory in directories) {
-                for (name in names) {
-                    if (listing == null || name in listing) add(directory to name)
-                }
+                for (name in names) add(directory to name)
             }
         }.filter { (directory, name) ->
             isCloudArchiveName(name) && isInSyncDestination(directory, target) &&
@@ -1666,8 +1678,13 @@ class Downloader(
         if (locations.isEmpty()) return null
 
         var allMissing = true
+        val listings = mutableMapOf<String, Map<String, Long?>?>()
         for ((directory, name) in locations) {
             if (cloudSyncTargetOrNull() != target || manga.id in deletingRemoteMangas || !stillNeeded()) return null
+            if (!marked) {
+                if (directory !in listings) listings[directory] = storage.listRemoteFileSizes(directory, names)
+                if (listings[directory]?.containsKey(name) == false) continue
+            }
             val extension = archiveExtension(name)
             var file: UniFile? = null
             var keepFile = false
@@ -2162,10 +2179,19 @@ class Downloader(
         )
     }
 
-    private fun cloudRemoteDirectory(download: Download, cloudSync: CloudSyncTarget): String =
+    private suspend fun cloudRemoteDirectory(download: Download, cloudSync: CloudSyncTarget): String =
         cloudRemoteDirectory(download.manga, cloudSync)
 
-    private fun cloudRemoteDirectory(manga: Manga, cloudSync: CloudSyncTarget): String =
+    private suspend fun cloudRemoteDirectory(manga: Manga, cloudSync: CloudSyncTarget): String =
+        categorizedCloudMangaDirectory(
+            cloudSync.destination,
+            provider.getMangaCategoryDirName(manga, downloadPreferences.remoteSyncCategories().get()),
+            provider.getMangaDirName(manga.title),
+            manga.source,
+            manga.url,
+        )
+
+    private fun legacyOwnedCloudDirectory(manga: Manga, cloudSync: CloudSyncTarget): String =
         ownedCloudMangaDirectory(cloudSync.destination, manga.source, manga.url)
 
     private suspend fun legacyCloudRemoteDirectories(
@@ -2322,7 +2348,7 @@ class Downloader(
     }
 
     @OptIn(DelicateCoroutinesApi::class)
-    private fun startCloudUploadLocked(
+    private suspend fun startCloudUploadLocked(
         task: CloudUploadTask,
         owner: CoroutineScope,
         now: () -> Long,
@@ -2861,6 +2887,21 @@ private fun combineRemotePath(vararg parts: String): String {
 
 internal fun ownedCloudMangaDirectory(destination: String, sourceId: Long, mangaUrl: String): String =
     combineRemotePath(destination, "Mihon Sync", sourceId.toString(), Hash.sha256(mangaUrl))
+
+private fun cloudMangaDirectorySuffix(sourceId: Long, mangaUrl: String): String =
+    " (${Hash.sha256("$sourceId\u0000$mangaUrl").take(16)})"
+
+internal fun categorizedCloudMangaDirectory(
+    destination: String,
+    categoryDirName: String,
+    mangaDirName: String,
+    sourceId: Long,
+    mangaUrl: String,
+): String {
+    val suffix = cloudMangaDirectorySuffix(sourceId, mangaUrl)
+    val title = DiskUtil.truncateToLength(mangaDirName, DiskUtil.MAX_FILE_NAME_BYTES - suffix.length).trimEnd()
+    return combineRemotePath(destination, categoryDirName, title + suffix)
+}
 
 internal fun cloudRemoteDirectoryPath(
     destination: String,

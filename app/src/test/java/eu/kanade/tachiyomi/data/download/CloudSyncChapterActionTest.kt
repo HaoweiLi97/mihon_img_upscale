@@ -14,6 +14,16 @@ class CloudSyncChapterActionTest {
     }
 
     @Test
+    fun `categorized cloud directory names the work and separates identical titles`() {
+        val path = categorizedCloudMangaDirectory("/books/", "My shelf", "Comic", 42, "/comic")
+        assertEquals("/books/My shelf", path.substringBeforeLast('/'))
+        assertEquals("Comic", path.substringAfterLast('/').substringBefore(" ("))
+        assertEquals(path, categorizedCloudMangaDirectory("/books", "My shelf", "Comic", 42, "/comic"))
+        assertNotEquals(path, categorizedCloudMangaDirectory("/books", "My shelf", "Comic", 43, "/comic"))
+        assertNotEquals(path, categorizedCloudMangaDirectory("/books", "My shelf", "Comic", 42, "/other"))
+    }
+
+    @Test
     fun `cover distinguishes active transfers from stored copies`() {
         assertEquals(CloudCoverStatus.Unsynced, cloudCoverStatus(synced = false, local = true, running = false))
         assertEquals(CloudCoverStatus.CloudOnly, cloudCoverStatus(synced = true, local = false, running = false))
