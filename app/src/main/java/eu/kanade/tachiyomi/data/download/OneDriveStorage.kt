@@ -97,14 +97,25 @@ internal class OneDriveStorage(
             sizes
         }
 
+    override suspend fun deleteFile(directory: String, fileName: String) = withIOContext {
+        requirePathSegment(fileName)
+        val item = lookup(itemUrl(directory, fileName)) ?: return@withIOContext
+        check(item.isLocalFile()) { "The OneDrive item is not a file in your drive" }
+        deleteItem(item)
+    }
+
     override suspend fun deleteMangaCollection(directory: String) = withIOContext {
         require(normalizePath(directory) != "/")
         val item = lookup(itemUrl(directory)) ?: return@withIOContext
         check(item.isLocalFolder()) { "The OneDrive item is not a folder in your drive" }
+        deleteItem(item)
+    }
+
+    private suspend fun deleteItem(item: JSONObject) {
         val request = Request.Builder().url(itemById(item.getString("id"))).delete()
         item.optString("eTag").takeIf { it.isNotBlank() }?.let { request.header("If-Match", it) }
         graph(request.build()).use { response ->
-            if (response.code != 404) response.requireSuccess("folder removal")
+            if (response.code != 404) response.requireSuccess("item removal")
         }
     }
 

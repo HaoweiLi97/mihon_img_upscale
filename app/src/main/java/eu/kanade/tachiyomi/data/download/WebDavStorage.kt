@@ -336,6 +336,19 @@ internal class WebDavStorage(
         }
     }
 
+    override suspend fun deleteFile(directory: String, fileName: String) = withIOContext {
+        val existing = lookupUploadDestination(directory, fileName) ?: return@withIOContext
+        val request = Request.Builder()
+            .url(config.resolveUrl(directory, fileName))
+            .headers(config.authHeaders())
+            .apply { existing.etag?.let { header("If-Match", it) } }
+            .delete()
+            .build()
+        uploadClient.newCall(request).await().use { response ->
+            check(response.code in setOf(200, 204, 404)) { "WebDAV file delete failed: HTTP ${response.code}" }
+        }
+    }
+
     override suspend fun deleteMangaCollection(directory: String) = withIOContext {
         val request = Request.Builder()
             .url(config.resolveUrl(directory, trailingSlash = true))

@@ -779,7 +779,7 @@ class WebDavDownloadIntegrationTest {
         val (_, downloader) = createDownloader(categoryLookup = categories)
         awaitCloudUploads(downloader) { downloads.isChapterUploadedToCloud(second.id, target) }
         val uploadedPath = URI(server.files.keys.single { it.endsWith("Chapter%202.cstr") }).path
-        assertTrue(uploadedPath.startsWith("/target/My shelf/DAV fixture ("))
+        assertEquals("/target/My shelf/DAV fixture/Chapter 2.cstr", uploadedPath)
 
         assertTrue(firstArchive.delete())
         assertEquals(
@@ -820,7 +820,27 @@ class WebDavDownloadIntegrationTest {
         val url = library.bookUrl(connection, listOf("cover-fixture.cstr"), directory = false)
         val book = checkNotNull(library.resolve(url))
         val thumbnails = LocalThumbnailLoader(coverContext)
-        val thumbnail = checkNotNull(thumbnails.load(book))
+        val coverBlocked = CountDownLatch(1)
+        val releaseCover = CountDownLatch(1)
+        val rangeCount = AtomicInteger()
+        server.beforeFileRange = {
+            if (rangeCount.incrementAndGet() == 1) {
+                coverBlocked.countDown()
+                check(releaseCover.await(10, TimeUnit.SECONDS))
+            }
+            null
+        }
+        val pendingCover = async(Dispatchers.IO) { thumbnails.load(book) }
+        try {
+            await { coverBlocked.count == 0L }
+            withTimeout(2_000) {
+                book.openArchive(64).use { reader -> assertEquals(bytes.size.toLong(), reader.size) }
+            }
+            assertFalse(pendingCover.isCompleted)
+        } finally {
+            releaseCover.countDown()
+        }
+        val thumbnail = checkNotNull(pendingCover.await())
         val bitmap = checkNotNull(BitmapFactory.decodeFile(thumbnail.path))
         try {
             assertEquals(24, bitmap.width)
@@ -828,17 +848,17 @@ class WebDavDownloadIntegrationTest {
         } finally {
             bitmap.recycle()
         }
-        assertEquals(listOf(0..47, offset until offset + length), server.fileRanges.toList())
+        assertEquals(setOf(0..63, 0..47, offset until offset + length), server.fileRanges.toSet())
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also(scopes::add)
         val fileSystem = LocalSourceFileSystem(StorageManager(scope, coverContext, storage), storage, coverContext, library)
         val source = LocalSource(coverContext, fileSystem, LocalCoverManager(coverContext, fileSystem, thumbnails))
         val details = source.getMangaDetails(SManga.create().apply { this.url = url })
         assertTrue(checkNotNull(details.thumbnail_url).contains("/local-covers/"))
-        assertEquals(2, server.fileGets.size)
+        assertEquals(3, server.fileGets.size)
         assertTrue(thumbnail.delete())
         assertEquals(details.thumbnail_url, source.getMangaDetails(SManga.create().apply { this.url = url }).thumbnail_url)
-        assertEquals(2, server.fileGets.size)
+        assertEquals(3, server.fileGets.size)
     }
 
     @Test
@@ -1190,8 +1210,16 @@ class WebDavDownloadIntegrationTest {
         var removedFromLibrary = false
         downloader.deleteRemoteManga(manga) { removedFromLibrary = true }
         assertTrue(removedFromLibrary)
-        assertEquals(listOf(remoteFolder), server.deletedCollections.toList())
-        assertEquals(setOf("/target/another-manga/keep.cbz", "/target/legacy-shared/keep.cbz"), server.files.keys)
+        assertTrue(server.deletedCollections.isEmpty())
+        assertEquals(
+            setOf(
+                conflictingAlias,
+                "${remoteFolder}nested/extra.cbz",
+                "/target/another-manga/keep.cbz",
+                "/target/legacy-shared/keep.cbz",
+            ),
+            server.files.keys,
+        )
         assertTrue(chapters.none { downloads.isChapterUploadedToCloud(it.id, target) })
     }
 
@@ -1746,7 +1774,7 @@ class WebDavDownloadIntegrationTest {
         assertTrue(downloads.isChapterUploadedToCloud(first.id, target))
         assertFalse(downloads.isChapterUploadedToCloud(chapters.last().id, target))
         assertEquals(setOf("$target:${manga.id}:$remoteFolder"), downloads.remoteSyncMangaFolders().get())
-        assertEquals(List(4) { "PROPFIND" }, server.releaseLookups.toList())
+        assertEquals(List(5) { "PROPFIND" }, server.releaseLookups.toList())
         assertEquals(listOf(remotePath), server.fileGets.toList())
         assertEquals(0, server.conditionedPuts.get())
 

@@ -236,15 +236,20 @@ class LocalBrowserViewModel(
                     }
                 }
                 val manga = mangaRepository.insertNetworkManga(listOf(remote.toDomainManga(LocalSource.ID))).single()
+                if (connection != null || !details) {
+                    updateMangaFromRemote(localSource, manga, fetchDetails = connection == null, fetchChapters = true)
+                        .getOrThrow()
+                }
                 if (details) {
-                    if (file == null && entry?.hasThumbnail == true) {
-                        updateMangaFromRemote(localSource, manga, fetchDetails = true, fetchChapters = false).getOrThrow()
-                    }
                     eventChannel.send(Event.Details(manga.id))
                 } else {
-                    updateMangaFromRemote(localSource, manga, fetchDetails = true, fetchChapters = true).getOrThrow()
                     val chapter = getChapters.await(manga.id).single()
                     eventChannel.send(Event.Read(manga.id, chapter.id, imageIndex))
+                }
+                if (connection != null && entry?.hasThumbnail == true) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        updateMangaFromRemote(localSource, manga, fetchDetails = true)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

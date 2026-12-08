@@ -23,6 +23,7 @@ import kotlin.coroutines.coroutineContext
 @SingleIn(AppScope::class)
 class RemoteComicLibrary(private val context: Context, private val preferences: StoragePreferences) {
     private val webDav = RemoteWebDav()
+    private val webDavCovers by lazy { RemoteWebDav() }
     private val smb = RemoteSmb()
     private val archives by lazy {
         File(context.cacheDir, "local-remote-archives").apply {
@@ -101,9 +102,11 @@ class RemoteComicLibrary(private val context: Context, private val preferences: 
         connection: RemoteComicConnection,
         path: List<String>,
         probeBytes: Int,
+        cover: Boolean = false,
     ): RemoteArchiveSource =
         when (connection.protocol) {
-            RemoteComicProtocol.WebDav -> webDav.openArchive(connection, path, probeBytes)
+            RemoteComicProtocol.WebDav ->
+                (if (cover) webDavCovers else webDav).openArchive(connection, path, probeBytes)
             RemoteComicProtocol.Smb -> smb.openArchive(connection, path)
         }
 
@@ -180,7 +183,7 @@ class RemoteComicBook internal constructor(
 
     suspend fun openCstrCover(): InputStream = withContext(Dispatchers.IO) {
         require(hasCstrCover)
-        openArchive(CstrArchive.COVER_HEADER_BYTES).use { source ->
+        library.openArchive(connection, path, CstrArchive.COVER_HEADER_BYTES, cover = true).use { source ->
             runInterruptible {
                 CstrArchive.openRemoteCover(source.size) { offset, length ->
                     ByteArray(length).also {
