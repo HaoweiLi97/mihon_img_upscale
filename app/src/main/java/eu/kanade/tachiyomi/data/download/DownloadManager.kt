@@ -102,22 +102,32 @@ class DownloadManager(
      * @param chapterId the chapter to check.
      */
     fun getQueuedDownloadOrNull(chapterId: Long): Download? {
-        return queueState.value.find { it.chapter.id == chapterId }
+        val target = downloadPreferences.activeCloudSyncTarget()?.id
+        return queueState.value.find { it.chapter.id == chapterId && it.matchesActiveTarget(target) }
     }
 
     /**
      * Returns the queued downloads by chapter id, for looking up many chapters at once.
      */
     fun getQueuedDownloadsByChapterId(): Map<Long, Download> {
-        return queueState.value.associateBy { it.chapter.id }
+        val target = downloadPreferences.activeCloudSyncTarget()?.id
+        return queueState.value.filter { it.matchesActiveTarget(target) }
+            .distinctBy { it.chapter.id }.associateBy { it.chapter.id }
     }
 
+    private fun Download.matchesActiveTarget(target: String?) =
+        if (isCloudSync) target != null && (cloudSyncTarget == null || cloudSyncTarget == target) else true
+
     suspend fun startDownloadNow(chapterId: Long) {
-        // If not in queue try to start a new download
         val toAdd = getQueuedDownloadOrNull(chapterId) ?: downloadFromChapterId(chapterId) ?: return
-        downloader.updateQueue(retryChapterId = chapterId) { queue ->
-            val (existing, others) = queue.partition { it.chapter.id == chapterId }
-            listOf(existing.firstOrNull() ?: toAdd) + others
+        startDownloadNow(toAdd)
+    }
+
+    suspend fun startDownloadNow(download: Download) {
+        if (!download.matchesActiveTarget(downloadPreferences.activeCloudSyncTarget()?.id)) return
+        downloader.updateQueue(retryQueueKey = download.queueKey) { queue ->
+            val (existing, others) = queue.partition { it.queueKey == download.queueKey }
+            listOf(existing.firstOrNull() ?: download) + others
         }
         startDownloads()
     }
@@ -138,9 +148,9 @@ class DownloadManager(
      */
     suspend fun reorderQueue(downloads: List<Download>) {
         downloader.updateQueue { queue ->
-            val queueById = queue.associateBy { it.chapter.id }
-            val orderedIds = downloads.mapTo(HashSet()) { it.chapter.id }
-            downloads.mapNotNull { queueById[it.chapter.id] } + queue.filter { it.chapter.id !in orderedIds }
+            val queueByKey = queue.associateBy { it.queueKey }
+            val orderedKeys = downloads.mapTo(HashSet()) { it.queueKey }
+            downloads.mapNotNull { queueByKey[it.queueKey] } + queue.filter { it.queueKey !in orderedKeys }
         }
     }
 
@@ -159,6 +169,9 @@ class DownloadManager(
 
     fun isCloudSyncAvailable(): Boolean = downloader.isCloudSyncAvailable()
 
+    internal suspend fun openSyncedChapterArchive(manga: Manga, chapter: Chapter, source: Source) =
+        downloader.openSyncedChapterArchive(manga, chapter, source)
+
     internal suspend fun releaseCloudStorage(
         manga: Manga,
         targetId: String? = downloadPreferences.cloudSyncTargetId(),
@@ -166,8 +179,8 @@ class DownloadManager(
         downloader.releaseCloudStorage(manga, targetId)
     }
 
-    internal suspend fun deleteRemoteManga(manga: Manga, others: List<Manga>, onDeleted: suspend () -> Unit) {
-        withContext(Dispatchers.IO) { downloader.deleteRemoteManga(manga, others, onDeleted) }
+    internal suspend fun deleteRemoteManga(manga: Manga, onDeleted: suspend () -> Unit) {
+        withContext(Dispatchers.IO) { downloader.deleteRemoteManga(manga, onDeleted) }
     }
 
     internal suspend fun cloudSyncChapters(
@@ -202,8 +215,8 @@ class DownloadManager(
     suspend fun addDownloadsToStartOfQueue(downloads: List<Download>) {
         if (downloads.isEmpty()) return
         downloader.updateQueue { queue ->
-            val chapterIds = downloads.mapTo(HashSet()) { it.chapter.id }
-            downloads + queue.filter { it.chapter.id !in chapterIds }
+            val keys = downloads.mapTo(HashSet()) { it.queueKey }
+            downloads + queue.filter { it.queueKey !in keys }
         }
         startDownloads()
     }
@@ -302,19 +315,19 @@ class DownloadManager(
     }
 
     suspend fun cancelQueuedDownloads(downloads: List<Download>) {
-        downloader.dequeue(downloads.map { it.chapter })
+        downloader.cancelQueuedDownloads(downloads)
     }
 
-    suspend fun resumeCloudUpload(chapterId: Long) {
-        downloader.resumeCloudUpload(chapterId)
+    suspend fun resumeCloudUpload(chapterId: Long, targetId: String? = null) {
+        downloader.resumeCloudUpload(chapterId, targetId)
     }
 
-    suspend fun pauseCloudUpload(chapterId: Long) {
-        downloader.pauseCloudUpload(chapterId)
+    suspend fun pauseCloudUpload(chapterId: Long, targetId: String? = null) {
+        downloader.pauseCloudUpload(chapterId, targetId)
     }
 
-    suspend fun cancelCloudUpload(chapterId: Long) {
-        downloader.cancelCloudUpload(chapterId)
+    suspend fun cancelCloudUpload(chapterId: Long, targetId: String? = null) {
+        downloader.cancelCloudUpload(chapterId, targetId)
     }
 
     suspend fun resumeCloudUploads() {

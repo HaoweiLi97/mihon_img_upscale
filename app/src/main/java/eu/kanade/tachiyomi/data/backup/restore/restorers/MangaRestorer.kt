@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.data.backup.models.BackupCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupCloudSyncState
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
 import eu.kanade.tachiyomi.data.backup.models.cloudSyncTargetPattern
+import eu.kanade.tachiyomi.data.download.isCloudArchiveName
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import tachiyomi.domain.backup.model.RestoredHistory
@@ -110,7 +111,7 @@ class MangaRestorer(
             state.chapterFiles.forEach { file ->
                 val chapterId = chapterIds[file.chapterUrl]
                 if (chapterId != null && isSafeCloudFolder(file.directory) &&
-                    file.fileName.endsWith(".cbz", ignoreCase = true) && '/' !in file.fileName && '\\' !in file.fileName
+                    isCloudArchiveName(file.fileName)
                 ) {
                     downloadPreferences.recordCloudChapterUpload(
                         manga.id,

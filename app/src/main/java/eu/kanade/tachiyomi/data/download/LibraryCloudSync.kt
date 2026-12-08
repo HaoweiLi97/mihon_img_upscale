@@ -14,12 +14,15 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.source.online.HttpSource
+import eu.kanade.tachiyomi.util.system.activeNetworkState
+import eu.kanade.tachiyomi.util.system.networkStateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -89,6 +92,7 @@ class LibraryCloudSync(
         .stateIn(scope, SharingStarted.Eagerly, null)
 
     private val scanLock = Mutex()
+    private val scanConnectionFailure = MutableStateFlow<String?>(null)
 
     internal val categoryStatuses by lazy {
         val manager = context.appGraph.downloadManager
@@ -137,8 +141,6 @@ class LibraryCloudSync(
         }
     }
 
-    internal fun hasConfiguredScope(): Boolean = preferences.remoteSyncCategories().isSet()
-
     internal suspend fun retryCategory(categoryId: Long) = withContext(Dispatchers.IO) {
         val graph = context.appGraph
         scanLock.withLock {
@@ -169,8 +171,7 @@ class LibraryCloudSync(
     internal suspend fun deleteRemoteManga(manga: Manga, onDeleted: suspend () -> Unit) = withContext(Dispatchers.IO) {
         scanLock.withLock {
             val target = currentRules().target
-            val others = getLibraryManga.await().map { it.manga }.filterNot { it.id == manga.id || it.isLocal() }
-            context.appGraph.downloadManager.deleteRemoteManga(manga, others) {
+            context.appGraph.downloadManager.deleteRemoteManga(manga) {
                 preferences.remoteSyncScanFailures().getAndSet { it - "$target:${manga.id}" }
                 onDeleted()
             }
@@ -258,30 +259,41 @@ class LibraryCloudSync(
             if (currentRules() != rules) return@withLock
             val manga = entry.manga
             val failureKey = "$target:${manga.id}"
-            if (failureKey in failures.get()) continue
-            try {
+            val chapters = try {
                 val source = graph.sourceManager.get(manga.source) as? HttpSource
                 if (source == null) {
                     failures.getAndSet { it + failureKey }
                     continue
                 }
-                var chapters = getChapters.await(manga.id, applyScanlatorFilter = true)
-                if (chapters.isEmpty() && entry.chapterFetchedAt == null && getChapters.await(manga.id).isEmpty()) {
+                val current = getChapters.await(manga.id, applyScanlatorFilter = true)
+                if (current.isEmpty() && entry.chapterFetchedAt == null && getChapters.await(manga.id).isEmpty()) {
                     graph.updateMangaFromRemote(
                         source = source,
                         manga = manga,
                         fetchDetails = !manga.initialized,
                         fetchChapters = true,
                     ).getOrThrow()
-                    chapters = getChapters.await(manga.id, applyScanlatorFilter = true)
+                    getChapters.await(manga.id, applyScanlatorFilter = true)
+                } else {
+                    current
                 }
-                val result = downloader.cloudSyncChapters(manga, chapters, autoStart = false, automaticTarget = target)
-                if (result.failed > 0 && currentRules() == rules) failures.getAndSet { it + failureKey }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (currentRules() != rules) return@withLock
-                if (error is IOException) {
-                    connectionError = connectionError ?: error
+                failures.getAndSet { it + failureKey }
+                logcat(LogPriority.WARN, error) { "Could not get chapters for library manga ${manga.id}" }
+                continue
+            }
+            try {
+                val result = downloader.cloudSyncChapters(manga, chapters, autoStart = false, automaticTarget = target)
+                if (currentRules() != rules) return@withLock
+                failures.getAndSet { if (result.failed > 0) it + failureKey else it - failureKey }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (currentRules() != rules) return@withLock
+                if (error is IOException || error is CloudStorageHttpException) {
+                    connectionError = connectionError ?: (error as? IOException ?: IOException(error))
+                    scanConnectionFailure.value = target
                 } else {
                     failures.getAndSet { it + failureKey }
                 }
@@ -289,6 +301,7 @@ class LibraryCloudSync(
             }
         }
         if (currentRules() == rules) {
+            scanConnectionFailure.value = target.takeIf { connectionError != null }
             val hasDownloads = downloader.queueState.value.any {
                 it.automaticSyncTarget == target &&
                     (it.status == Download.State.QUEUE || it.status == Download.State.PAUSED) &&
@@ -328,7 +341,7 @@ class LibraryCloudSync(
             entry.id to (ids to waitingForChapterList)
         }
         val queues = combine(downloads, uploads) { pendingDownloads, pendingUploads ->
-            pendingDownloads + pendingUploads
+            (pendingDownloads + pendingUploads).filter { it.cloudSyncTarget == target }
         }
             .flatMapLatest { queue ->
                 if (queue.isEmpty()) {
@@ -339,11 +352,23 @@ class LibraryCloudSync(
                     }
                 }
             }
+        val networkStatus = combine(
+            context.networkStateFlow().onStart { emit(context.activeNetworkState()) },
+            preferences.downloadOnlyOverWifi.changes(),
+        ) { network, wifiOnly ->
+            when {
+                !network.isConnected -> CloudSyncStatus.Offline
+                wifiOnly && !network.isWifi -> CloudSyncStatus.WaitingForWifi
+                else -> null
+            }
+        }.distinctUntilChanged()
         combine(
             preferences.cloudUploadedChapterIds().changes(),
             preferences.remoteSyncScanFailures().changes(),
             queues,
-        ) { uploaded, failures, states ->
+            networkStatus,
+            scanConnectionFailure,
+        ) { uploaded, failures, states, network, failedTarget ->
             val mangaStatuses = chapters.mapValues { (id, chapterList) ->
                 val (ids, waitingForChapterList) = chapterList
                 val pending = ids.filter { "$target:$it" !in uploaded }
@@ -363,10 +388,13 @@ class LibraryCloudSync(
                 rules.categoriesFor(entry).map { category -> category to mangaStatuses.getValue(entry.id) }
             }.groupBy({ it.first }, { it.second })
             categories.associateWith { category ->
-                if (category in rules.pausedCategories) {
-                    CloudSyncStatus.Paused
-                } else {
-                    entriesByCategory[category]?.minByOrNull { it.ordinal } ?: CloudSyncStatus.Complete
+                val statuses = entriesByCategory[category]
+                when {
+                    category in rules.pausedCategories -> CloudSyncStatus.Paused
+                    statuses == null -> CloudSyncStatus.Complete
+                    network != null -> network
+                    failedTarget == target -> CloudSyncStatus.ConnectionError
+                    else -> statuses.minBy { it.ordinal }
                 }
             }
         }
@@ -386,7 +414,7 @@ class LibraryCloudSync(
                     }
                 }
             val running = combine(manager.queueState, manager.uploadQueueState) { downloads, uploads ->
-                downloads.filter { it.automaticSyncTarget == target || it.explicitCloudSync } + uploads
+                (downloads + uploads).filter { it.cloudSyncTarget == target }
             }.flatMapLatest { transfers ->
                 if (transfers.isEmpty()) {
                     flowOf(emptySet())
@@ -482,7 +510,7 @@ internal data class CloudSyncSelection(val rules: CloudSyncRules, val entries: L
     val activeMangaIds = entries.filter(rules::isUnpaused).mapTo(HashSet()) { it.id }
 }
 
-internal enum class CloudSyncStatus { Error, Paused, Syncing, Waiting, Complete }
+internal enum class CloudSyncStatus { Error, ConnectionError, Offline, WaitingForWifi, Paused, Syncing, Waiting, Complete }
 
 enum class CloudCoverStatus { Unsynced, CloudOnly, LocalCopy, Syncing }
 

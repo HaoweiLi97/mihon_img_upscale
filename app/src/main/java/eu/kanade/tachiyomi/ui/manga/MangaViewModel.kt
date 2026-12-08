@@ -42,6 +42,7 @@ import eu.kanade.tachiyomi.data.download.CloudStorageReleaseWorker
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.LibraryCloudSync
+import eu.kanade.tachiyomi.data.download.activeCloudSyncTarget
 import eu.kanade.tachiyomi.data.download.cloudSyncSettingsChanges
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.track.EnhancedTracker
@@ -160,8 +161,9 @@ class MangaViewModel(
         downloadManager.uploadQueueState,
         libraryCloudSync.selection,
     ) { downloads, uploads, selection ->
+        val target = selection?.rules?.target
         (downloads.filter { it.automaticSyncTarget != null || it.explicitCloudSync } + uploads)
-            .filter { it.manga.id == mangaId }
+            .filter { target != null && it.manga.id == mangaId && it.cloudSyncTarget == target }
             .associateBy { it.chapter.id }
             .values
             .map { download ->
@@ -193,13 +195,14 @@ class MangaViewModel(
         val chaptersToSync = chapters ?: state.chapters.map { it.chapter }
         viewModelScope.launchIO {
             val result = try {
+                val target = downloadPreferences.activeCloudSyncTarget()?.id
                 val chapterIds = chaptersToSync.mapTo(HashSet()) { it.id }
                 downloadManager.uploadQueueState.value
                     .filter {
-                        it.chapter.id in chapterIds &&
+                        target != null && it.cloudSyncTarget == target && it.chapter.id in chapterIds &&
                             (it.status == Download.State.PAUSED || it.status == Download.State.ERROR)
                     }
-                    .forEach { downloadManager.resumeCloudUpload(it.chapter.id) }
+                    .forEach { downloadManager.resumeCloudUpload(it.chapter.id, target) }
                 downloadManager.cloudSyncChapters(state.manga, chaptersToSync)
             } catch (error: CancellationException) {
                 throw error
@@ -270,7 +273,7 @@ class MangaViewModel(
 
     private val isRefreshingData = MutableStateFlow(false)
 
-    private val downloadStates = MutableStateFlow(emptyMap<Long, Download.State>())
+    private val downloadStates = MutableStateFlow(emptyMap<String, Download.State>())
 
     // Progress ticks often, so only the download indicators that read it recompose instead of every tick rebuilding
     // the chapter list
@@ -278,9 +281,10 @@ class MangaViewModel(
 
     // A finished chapter leaves the queue, and its last status change can be lost with it, so its state is left to
     // the queried item once it's no longer queued
-    private val queuedDownloadStates = combine(downloadStates, downloadManager.queueState) { states, queue ->
-        val queuedChapterIds = queue.mapTo(HashSet()) { it.chapter.id }
-        states.filterKeys { it in queuedChapterIds }
+    private val queuedDownloadStates = combine(downloadStates, downloadManager.queueState, cloudSyncSettings) { states, _, _ ->
+        downloadManager.getQueuedDownloadsByChapterId().mapNotNull { (chapterId, download) ->
+            states[download.queueKey]?.let { chapterId to it }
+        }.toMap()
     }
 
     private val hideMissingChapters = libraryPreferences.hideMissingChapters.get()
@@ -386,13 +390,13 @@ class MangaViewModel(
     init {
         viewModelScope.launch(Dispatchers.Default) {
             downloadManager.statusFlow()
-                .filter { it.manga.id == mangaId }
+                .filter { it.manga.id == mangaId && downloadManager.getQueuedDownloadOrNull(it.chapter.id) === it }
                 .catch { logcat(LogPriority.ERROR, it) }
                 .collect(::updateDownloadState)
         }
         viewModelScope.launch(Dispatchers.Default) {
             downloadManager.progressFlow()
-                .filter { it.manga.id == mangaId }
+                .filter { it.manga.id == mangaId && downloadManager.getQueuedDownloadOrNull(it.chapter.id) === it }
                 .catch { logcat(LogPriority.ERROR, it) }
                 .collect { downloadProgress[it.chapter.id] = it.progress }
         }
@@ -676,9 +680,9 @@ class MangaViewModel(
             // Terminal states are derived by the queried item itself, so drop the override instead
             // of letting it outlive reality, e.g. showing a since deleted chapter as downloaded.
             if (download.status == Download.State.NOT_DOWNLOADED || download.status == Download.State.DOWNLOADED) {
-                it - chapterId
+                it - download.queueKey
             } else {
-                it + (chapterId to download.status)
+                it + (download.queueKey to download.status)
             }
         }
         if (download.status == Download.State.DOWNLOADING) {
@@ -696,7 +700,7 @@ class MangaViewModel(
         val isLocal = manga.isLocal()
         val queuedDownloads = if (isLocal) emptyMap() else downloadManager.getQueuedDownloadsByChapterId()
         val downloadedChapterIds = if (isLocal) emptySet() else downloadManager.getDownloadedChapterIds(this, manga)
-        val cloudTarget = downloadPreferences.cloudSyncTargetId()
+        val cloudTarget = downloadPreferences.activeCloudSyncTarget()?.id
         return map { chapter ->
             val activeDownload = queuedDownloads[chapter.id]
             val downloaded = isLocal || chapter.id in downloadedChapterIds

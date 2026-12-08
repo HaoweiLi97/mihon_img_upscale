@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.download
 import android.view.MenuItem
 import eu.davidea.flexibleadapter.FlexibleAdapter
 import eu.davidea.flexibleadapter.items.AbstractFlexibleItem
+import eu.kanade.tachiyomi.data.download.model.Download
 
 /**
  * Adapter storing a list of downloads.
@@ -17,6 +18,10 @@ class DownloadAdapter(val downloadItemListener: DownloadItemListener) : Flexible
 
     private var submittedItems: List<AbstractFlexibleItem<*>>? = null
     private val sourceHeaderIds = mutableMapOf<Pair<Long, Boolean>, Long>()
+    private val transferIds = mutableMapOf<Pair<String, Boolean>, Long>()
+
+    fun transferId(download: Download, isUpload: Boolean): Long =
+        transferIds.getOrPut(download.queueKey to isUpload) { transferIds.size.toLong() }
 
     fun submitItems(items: List<AbstractFlexibleItem<*>>) {
         if (submittedItems === items) return
@@ -25,7 +30,7 @@ class DownloadAdapter(val downloadItemListener: DownloadItemListener) : Flexible
     }
 
     override fun getItemId(position: Int): Long = when (val item = getItem(position)) {
-        is DownloadItem -> DownloadItem.stableId(item.download.chapter.id, item.isUpload)
+        is DownloadItem -> transferId(item.download, item.isUpload)
         is DownloadHeaderItem -> sourceHeaderIds.getOrPut(item.id to item.isUpload) { -4L - sourceHeaderIds.size }
         is TransferHeaderItem -> if (item.isUpload) -3L else -2L
         else -> super.getItemId(position)

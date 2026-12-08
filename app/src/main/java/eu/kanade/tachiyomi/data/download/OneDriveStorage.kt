@@ -16,6 +16,7 @@ import okhttp3.Response
 import org.json.JSONObject
 import tachiyomi.core.common.util.lang.withIOContext
 import java.io.DataInputStream
+import java.io.InputStream
 import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.seconds
 
@@ -53,32 +54,20 @@ internal class OneDriveStorage(
         if (existing != null) {
             check(existing.isLocalFile()) { "The OneDrive item is not a file in your drive" }
             if (!overwrite) return@withIOContext false
-            val request = Request.Builder().url(itemById(existing.getString("id"))).delete()
-            existing.optString("eTag").takeIf { it.isNotBlank() }?.let { request.header("If-Match", it) }
-            graph(request.build()).use { response ->
-                if (response.code != 404) response.requireSuccess("file removal")
-            }
         }
         onProgress(0)
-        val uploaded = upload(remoteDirectory, file, fileName, onProgress)
+        val uploaded = upload(remoteDirectory, file, fileName, existing, onProgress)
         if (!uploaded && overwrite) error("The remote file changed during upload: $fileName")
         if (uploaded) onProgress(100)
         uploaded
     }
 
-    override suspend fun downloadArchive(
+    override suspend fun <T : Any> withRemoteFile(
         remoteDirectory: String,
         fileName: String,
-        file: UniFile,
-    ): Boolean = withIOContext {
-        // Leave the output untouched if Graph says the cloud copy is missing.
-        val response = openFile(remoteDirectory, fileName) ?: return@withIOContext false
-        response.use {
-            file.openOutputStream().use { output ->
-                copyContent(response) { bytes, size -> output.write(bytes, 0, size) }
-            }
-        }
-        true
+        read: suspend (InputStream) -> T,
+    ): T? = withIOContext {
+        openFile(remoteDirectory, fileName)?.use { response -> read(response.body.byteStream()) }
     }
 
     override suspend fun remoteFileSize(remoteDirectory: String, fileName: String): Long? = withIOContext {
@@ -123,6 +112,7 @@ internal class OneDriveStorage(
         directory: String,
         file: UniFile,
         fileName: String,
+        existing: JSONObject?,
         onProgress: (Int) -> Unit,
     ): Boolean {
         requirePathSegment(fileName)
@@ -138,15 +128,18 @@ internal class OneDriveStorage(
             length
         }
         check(length > 0) { "Cannot upload an empty file to OneDrive" }
-        val parent = ensureDirectory(directory)
-        val url = itemById(parent, addressChild = true).newBuilder()
-            .addPathSegment("$fileName:")
-            .addPathSegment("createUploadSession")
-            .build()
-        val options = JSONObject().put("@microsoft.graph.conflictBehavior", "fail")
-        val request = Request.Builder().url(url).post(JSONObject().put("item", options).jsonBody()).build()
+        val item = if (existing == null) {
+            itemById(ensureDirectory(directory), addressChild = true).newBuilder().addPathSegment("$fileName:").build()
+        } else {
+            itemById(existing.getString("id"))
+        }
+        val url = item.newBuilder().addPathSegment("createUploadSession").build()
+        val options = JSONObject().put("@microsoft.graph.conflictBehavior", if (existing == null) "fail" else "replace")
+        val request = Request.Builder().url(url).post(JSONObject().put("item", options).jsonBody()).apply {
+            existing?.optString("eTag")?.takeIf(String::isNotBlank)?.let { header("If-Match", it) }
+        }.build()
         val session = graph(request).use { response ->
-            if (response.code == 409) return false
+            if (response.code == 409 || response.code == 412) return false
             response.requireSuccess("upload setup")
             JSONObject(response.body.string()).getString("uploadUrl").let(::requireHttpsUrl)
         }
@@ -167,7 +160,7 @@ internal class OneDriveStorage(
                         .put(bytes.toRequestBody(BINARY, 0, count))
                         .build()
                     transfer.newCall(put).await().use { response ->
-                        if (response.code == 409) return false
+                        if (response.code == 409 || response.code == 412) return false
                         val expected = if (nextOffset == length) setOf(200, 201) else setOf(202)
                         if (response.code !in expected) throw response.httpFailure("upload")
                     }
@@ -241,17 +234,6 @@ internal class OneDriveStorage(
         if (response.code == 404) return null
         response.requireSuccess("file lookup")
         JSONObject(response.body.string())
-    }
-
-    private suspend fun copyContent(response: Response, consume: (ByteArray, Int) -> Unit) {
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        val input = response.body.byteStream()
-        while (true) {
-            coroutineContext.ensureActive()
-            val count = input.read(buffer)
-            if (count == -1) return
-            consume(buffer, count)
-        }
     }
 
     private suspend fun openFile(directory: String, fileName: String): Response? {

@@ -1,0 +1,105 @@
+package tachiyomi.source.local.io
+
+import com.hierynomus.msdtyp.AccessMask
+import com.hierynomus.msfscc.FileAttributes
+import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2Dialect
+import com.hierynomus.mssmb2.SMB2ShareAccess
+import com.hierynomus.smbj.SMBClient
+import com.hierynomus.smbj.SmbConfig
+import com.hierynomus.smbj.auth.AuthenticationContext
+import com.hierynomus.smbj.auth.NtlmAuthenticator
+import com.hierynomus.smbj.share.DiskShare
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.util.EnumSet
+import java.util.concurrent.TimeUnit
+
+internal class RemoteSmb {
+    private val client by lazy {
+        SMBClient(
+            SmbConfig.builder()
+                .withDialects(
+                    SMB2Dialect.SMB_2_0_2,
+                    SMB2Dialect.SMB_2_1,
+                    SMB2Dialect.SMB_3_0,
+                    SMB2Dialect.SMB_3_0_2,
+                    SMB2Dialect.SMB_3_1_1,
+                )
+                .withMultiProtocolNegotiate(false)
+                .withAuthenticators(NtlmAuthenticator.Factory())
+                .withEncryptData(true)
+                .withTimeout(20, TimeUnit.SECONDS)
+                .withSoTimeout(25, TimeUnit.SECONDS)
+                .build(),
+        )
+    }
+
+    fun list(connection: RemoteComicConnection, path: List<String>): List<RemoteComicEntry> =
+        SmbResources().use {
+            it.share(connection).list(connection.sharePath(path)).map { file ->
+                RemoteComicEntry(
+                    file.fileName,
+                    file.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L,
+                    file.lastWriteTime.toEpochMillis(),
+                )
+            }
+        }
+
+    fun open(connection: RemoteComicConnection, path: List<String>): InputStream {
+        val resources = SmbResources()
+        try {
+            val share = resources.share(connection)
+            val file = resources.own(
+                share.openFile(
+                    connection.sharePath(path),
+                    EnumSet.of(AccessMask.GENERIC_READ),
+                    null,
+                    SMB2ShareAccess.ALL,
+                    SMB2CreateDisposition.FILE_OPEN,
+                    null,
+                ),
+            )
+            return object : FilterInputStream(file.inputStream) {
+                override fun close() {
+                    resources.use { super.close() }
+                }
+            }
+        } catch (error: Throwable) {
+            runCatching { resources.close() }.exceptionOrNull()?.let(error::addSuppressed)
+            throw error
+        }
+    }
+
+    private fun RemoteComicConnection.sharePath(path: List<String>) =
+        (endpoint.pathSegments.dropLastWhile(String::isEmpty).drop(1) + path).joinToString("\\")
+
+    private inner class SmbResources : AutoCloseable {
+        private val opened = mutableListOf<AutoCloseable>()
+
+        fun <T : AutoCloseable> own(resource: T): T = resource.also(opened::add)
+
+        fun share(settings: RemoteComicConnection): DiskShare {
+            val connection = own(client.connect(settings.endpoint.host, settings.endpoint.port))
+            val authentication = if (settings.username.isEmpty() && settings.password.isEmpty()) {
+                AuthenticationContext.guest()
+            } else {
+                AuthenticationContext(settings.username, settings.password.toCharArray(), settings.domain)
+            }
+            val session = own(connection.authenticate(authentication))
+            return own(session.connectShare(settings.endpoint.pathSegments.first())) as DiskShare
+        }
+
+        override fun close() {
+            var failure: Throwable? = null
+            while (opened.isNotEmpty()) {
+                try {
+                    opened.removeAt(opened.lastIndex).close()
+                } catch (error: Throwable) {
+                    if (failure == null) failure = error else failure.addSuppressed(error)
+                }
+            }
+            failure?.let { throw it }
+        }
+    }
+}

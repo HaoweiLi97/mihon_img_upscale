@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
-import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.manga.model.Manga
 import kotlin.time.Duration.Companion.milliseconds
@@ -28,6 +27,7 @@ data class Download(
 ) {
     val isCloudSync get() = automaticSyncTarget != null || explicitCloudSync
     val cloudSyncTarget get() = automaticSyncTarget ?: explicitSyncTarget
+    val queueKey: String get() = cloudSyncTarget?.let { "${chapter.id}:$it" } ?: chapter.id.toString()
 
     @Transient
     private val _pagesFlow = MutableStateFlow<List<Page>?>(null)

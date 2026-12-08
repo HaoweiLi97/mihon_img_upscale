@@ -35,6 +35,9 @@ internal val CloudSyncStatus.label
         CloudSyncStatus.Paused -> MR.strings.cloud_sync_status_paused
         CloudSyncStatus.Complete -> MR.strings.cloud_sync_status_complete
         CloudSyncStatus.Error -> MR.strings.cloud_sync_status_error
+        CloudSyncStatus.ConnectionError -> MR.strings.cloud_sync_status_connection_error
+        CloudSyncStatus.Offline -> MR.strings.cloud_sync_status_offline
+        CloudSyncStatus.WaitingForWifi -> MR.strings.cloud_sync_status_waiting_wifi
     }
 
 internal fun CloudStorageReleaseResult.message(context: Context): String = when {
@@ -64,9 +67,11 @@ internal fun CloudSyncIcon(status: CloudSyncStatus?, description: String? = null
     val colors = MaterialTheme.colorScheme
     val (badgeBackground, badgeTint) = when (status) {
         CloudSyncStatus.Syncing -> colors.primary to colors.onPrimary
-        CloudSyncStatus.Paused, CloudSyncStatus.Waiting, null -> colors.secondary to colors.onSecondary
+        CloudSyncStatus.Paused, CloudSyncStatus.Waiting, CloudSyncStatus.Offline, CloudSyncStatus.WaitingForWifi,
+        null,
+        -> colors.secondary to colors.onSecondary
         CloudSyncStatus.Complete -> colors.tertiary to colors.onTertiary
-        CloudSyncStatus.Error -> colors.error to colors.onError
+        CloudSyncStatus.Error, CloudSyncStatus.ConnectionError -> colors.error to colors.onError
     }
     Box(
         Modifier.size(width = 25.dp, height = 24.dp).semantics {
@@ -91,10 +96,11 @@ internal fun CloudSyncIcon(status: CloudSyncStatus?, description: String? = null
                 imageVector = when (status) {
                     null -> MaterialSymbols.Rounded.ArrowUpward
                     CloudSyncStatus.Syncing -> MaterialSymbols.Rounded.Sync
-                    CloudSyncStatus.Waiting -> MaterialSymbols.Rounded.Schedule
+                    CloudSyncStatus.Waiting, CloudSyncStatus.Offline, CloudSyncStatus.WaitingForWifi,
+                    -> MaterialSymbols.Rounded.Schedule
                     CloudSyncStatus.Paused -> MaterialSymbols.RoundedFilled.Pause
                     CloudSyncStatus.Complete -> MaterialSymbols.Rounded.Check
-                    CloudSyncStatus.Error -> MaterialSymbols.Rounded.Error
+                    CloudSyncStatus.Error, CloudSyncStatus.ConnectionError -> MaterialSymbols.Rounded.Error
                 },
                 contentDescription = null,
                 modifier = Modifier.size(11.dp),

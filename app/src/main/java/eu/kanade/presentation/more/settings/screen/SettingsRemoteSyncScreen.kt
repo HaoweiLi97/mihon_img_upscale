@@ -103,13 +103,14 @@ object SettingsRemoteSyncScreen : SearchableSettings {
                     } else {
                         statuses[category.id]?.takeUnless { it == CloudSyncStatus.Paused } ?: CloudSyncStatus.Waiting
                     }
+                    val canRetry = status == CloudSyncStatus.Error || status == CloudSyncStatus.ConnectionError
                     TextPreferenceWidget(
                         title = title,
                         subtitle = stringResource(if (canSync) status.label else MR.strings.remote_sync_setup_required),
                         widget = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (canSync) CloudSyncIcon(status)
-                                if (canSync && status == CloudSyncStatus.Error) {
+                                if (canSync && canRetry) {
                                     TextButton(
                                         enabled = category.id !in retrying,
                                         onClick = {
@@ -205,14 +206,19 @@ object SettingsRemoteSyncScreen : SearchableSettings {
                     scope.launch {
                         try {
                             val config = WebDavConfig(url.trim(), username.trim(), password)
+                            require(config.isValid) {
+                                context.contextStringResource(MR.strings.cloud_sync_connection_failed)
+                            }
                             graph.cloudSyncService.storage(config).listDirectories("/")
-                            downloadPreferences.cloudSyncEnabled().set(false)
-                            downloadPreferences.cloudSyncUrl().set(config.url)
-                            downloadPreferences.cloudSyncUsername().set(config.username)
-                            downloadPreferences.cloudSyncPassword().set(config.password)
-                            downloadPreferences.cloudSyncEnabled().set(true)
+                            downloadPreferences.saveCloudSyncWebDavConnection(config.url, config.username, config.password)
                             showLoginDialog = false
-                            context.toast(MR.strings.cloud_sync_connection_success)
+                            val destination = downloadPreferences.cloudSyncDestination(CloudSyncStorage.WebDav).get()
+                            val connectedMessage = if (destination.isBlank()) {
+                                MR.strings.cloud_sync_connection_choose_destination
+                            } else {
+                                MR.strings.cloud_sync_connection_success
+                            }
+                            context.toast(connectedMessage)
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
@@ -266,6 +272,9 @@ object SettingsRemoteSyncScreen : SearchableSettings {
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.cloud_sync),
             preferenceItems = persistentListOf(
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(MR.strings.cloud_sync_scope_explanation),
+                ),
                 Preference.PreferenceItem.ListPreference(
                     preference = downloadPreferences.cloudSyncStorage(),
                     entries = mapOf(CloudSyncStorage.WebDav to "WebDAV", CloudSyncStorage.OneDrive to "OneDrive"),

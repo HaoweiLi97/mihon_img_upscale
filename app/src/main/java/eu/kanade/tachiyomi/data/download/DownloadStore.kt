@@ -43,6 +43,15 @@ class DownloadStore(
         check(editor.commit())
     }
 
+    internal fun replaceUpload(previous: CloudUploadRecord, replacement: CloudUploadRecord) {
+        check(
+            uploads.edit()
+                .remove(previous.key)
+                .putString(replacement.key, json.encodeToString(replacement))
+                .commit(),
+        )
+    }
+
     internal fun removeUpload(key: String) {
         removeUploads(listOf(key))
     }
@@ -58,10 +67,25 @@ class DownloadStore(
     }
 
     internal suspend fun restoreUploads(): List<Pair<CloudUploadRecord, Download>> {
-        return uploads.all.values.mapNotNull { value ->
+        val stored = uploads.all
+        val decoded = stored.mapNotNull { (key, value) ->
             val record =
                 (value as? String)?.let { runCatching { json.decodeFromString<CloudUploadRecord>(it) }.getOrNull() }
                     ?: return@mapNotNull null
+            key to record
+        }
+        val currentKeys = decoded.filter { (key, record) -> key == record.key }.mapTo(HashSet()) { it.first }
+        val migrated = decoded.filter { (key, record) -> key != record.key }
+        if (migrated.isNotEmpty()) {
+            val editor = uploads.edit()
+            migrated.forEach { (key, record) ->
+                editor.remove(key)
+                if (record.key !in currentKeys) editor.putString(record.key, json.encodeToString(record))
+            }
+            check(editor.commit())
+        }
+        val records = decoded.filter { (key, record) -> key == record.key || record.key !in currentKeys }
+        return records.mapNotNull { (_, record) ->
             val manga = getManga.await(record.mangaId) ?: return@mapNotNull null
             val chapter =
                 getChapter.await(record.chapterId)?.takeIf { it.mangaId == manga.id } ?: return@mapNotNull null
@@ -71,7 +95,7 @@ class DownloadStore(
                 manga,
                 chapter,
                 automaticSyncTarget = record.targetId.takeIf { record.automatic },
-                explicitCloudSync = !record.automatic,
+                explicitCloudSync = !record.background,
                 explicitSyncTarget = record.targetId.takeUnless { record.automatic },
             )
         }.sortedBy { (record, _) -> record.order }
@@ -143,7 +167,7 @@ class DownloadStore(
      * @param download the download.
      */
     private fun getKey(download: Download): String {
-        return download.chapter.id.toString()
+        return download.queueKey
     }
 
     /**
@@ -156,7 +180,7 @@ class DownloadStore(
             .sortedBy { it.order }
 
         val downloads = mutableListOf<Download>()
-        val restoredKeys = HashSet<String>()
+        val restoredRecords = mutableMapOf<String, DownloadObject>()
         if (objs.isNotEmpty()) {
             val cachedManga = mutableMapOf<Long, Manga?>()
             for (obj in objs) {
@@ -175,13 +199,18 @@ class DownloadStore(
                     obj.explicitSyncTarget,
                 )
                 if (obj.failed) download.status = Download.State.ERROR
-                downloads.add(download)
-                restoredKeys.add(getKey(download))
+                if (restoredRecords.putIfAbsent(getKey(download), obj) == null) downloads.add(download)
             }
         }
 
         // Valid records stay on disk while the in-memory queue is being restored.
-        preferences.edit { (preferences.all.keys - restoredKeys).forEach(::remove) }
+        preferences.edit {
+            val oldKeys = preferences.all.keys
+            (oldKeys - restoredRecords.keys).forEach(::remove)
+            restoredRecords.filterKeys { it !in oldKeys }.forEach { (key, obj) ->
+                putString(key, json.encodeToString(obj))
+            }
+        }
         return downloads
     }
 
@@ -262,5 +291,5 @@ internal data class CloudUploadRecord(
     val retryAfterMillis: Long = 0,
 ) {
     val isChapter: Boolean get() = contentHash == null
-    val key: String get() = if (isChapter) "chapter:$chapterId" else "meta:$targetId:$mangaId:$remoteDirectory"
+    val key: String get() = if (isChapter) "chapter:$targetId:$chapterId" else "meta:$targetId:$mangaId:$remoteDirectory"
 }

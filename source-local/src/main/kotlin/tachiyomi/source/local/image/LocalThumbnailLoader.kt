@@ -8,11 +8,13 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
+import mihon.core.archive.CstrArchive
 import mihon.core.archive.archiveReader
 import mihon.core.archive.epubReader
 import tachiyomi.core.common.storage.extension
 import tachiyomi.core.common.storage.nameWithoutExtension
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalBook
 import java.io.File
 import java.io.InputStream
@@ -74,6 +76,7 @@ class LocalThumbnailLoader(private val context: Context) {
 
     private fun readCover(file: UniFile): Bitmap? = when {
         LocalBook.isImage(file) -> file.openInputStream().use(::decode)
+        Format.isCstr(file) -> CstrArchive(file).openCover().use(::decode)
         file.extension.equals("epub", true) -> file.epubReader(context).use { epub ->
             epub.getImagesFromPages().firstOrNull()?.let { epub.getInputStream(it)?.use(::decode) }
         }

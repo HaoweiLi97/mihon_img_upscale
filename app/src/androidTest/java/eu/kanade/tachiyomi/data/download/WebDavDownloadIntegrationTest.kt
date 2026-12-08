@@ -84,6 +84,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import mihon.app.di.AppGraph
 import mihon.app.di.MihonViewModelFactory
+import mihon.core.archive.CstrArchive
+import mihon.core.archive.writeCstrArchive
 import mihon.core.metro.metroGraph
 import okhttp3.Request
 import okhttp3.Response
@@ -123,6 +125,9 @@ import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.repository.TrackRepository
 import tachiyomi.i18n.MR
+import tachiyomi.source.local.io.RemoteComicConnection
+import tachiyomi.source.local.io.RemoteComicLibrary
+import tachiyomi.source.local.io.RemoteComicProtocol
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.io.ByteArrayOutputStream
@@ -307,17 +312,21 @@ class WebDavDownloadIntegrationTest {
         assertArrayEquals(original, server.files["/target/meta.info"])
         assertEquals(0, server.conditionedPuts.get())
 
+        server.failNextMove = true
+        assertTrue(runCatching { service.uploadFile("/target", file, "chapter.cbz", overwrite = true) {} }.isFailure)
+        assertArrayEquals(original, server.files["/target/chapter.cbz"])
+        assertEquals(setOf("/target/chapter.cbz", "/target/meta.info"), server.files.keys)
         assertTrue(service.uploadFile("/target", file, "chapter.cbz", overwrite = true) {})
         assertArrayEquals(local, server.files["/target/chapter.cbz"])
         assertTrue(service.uploadFile("/target", file, "meta.info", overwrite = true) {})
         assertArrayEquals(local, server.files["/target/meta.info"])
         assertTrue(service.uploadFile("/target", file, "missing.info", overwrite = false) {})
         assertArrayEquals(local, server.files["/target/missing.info"])
-        assertEquals(3, server.conditionedPuts.get())
+        assertEquals(4, server.conditionedPuts.get())
     }
 
     @Test
-    fun skippedChapterKeepsLocalArchiveAndCanBeExplicitlyOverwritten() = runBlocking {
+    fun conflictingChapterKeepsLocalArchiveAndCanBeExplicitlyOverwritten() = runBlocking {
         val fixture = createDownloader()
         val chapter = chapters.first()
         fixture.downloader.queueChapters(manga, listOf(chapter), autoStart = false)
@@ -344,7 +353,8 @@ class WebDavDownloadIntegrationTest {
         assertEquals(0, server.conditionedPuts.get())
         assertArrayEquals(original, server.files[path])
         assertTrue(archive.isFile)
-        assertTrue(downloads.isChapterUploadedToCloud(chapter.id, target))
+        assertFalse(downloads.isChapterUploadedToCloud(chapter.id, target))
+        assertEquals(Download.State.ERROR, fixture.downloader.uploadQueueState.value.single().status)
 
         downloads.cloudSyncOverwriteUploads().set(true)
         assertEquals(1, queueUpload().uploadsQueued)
@@ -352,6 +362,26 @@ class WebDavDownloadIntegrationTest {
         assertEquals(1, server.conditionedPuts.get())
         assertArrayEquals(local, server.files[path])
         assertFalse(archive.exists())
+    }
+
+    @Test
+    fun disablingLocalDeletionKeepsArchiveFromAnExistingUploadTask() = runBlocking {
+        val fixture = createDownloader()
+        val chapter = chapters.first()
+        fixture.downloader.queueChapters(manga, listOf(chapter), autoStart = false)
+        assertTrue(fixture.downloader.start())
+        await { fixture.downloader.queueState.value.isEmpty() && !fixture.downloader.isRunning }
+        val archive = root.walkTopDown().single { it.extension == "cbz" }
+        downloads.saveCloudSyncWebDavConnection(server.url, "user", "pass")
+        downloads.cloudSyncDestination().set("/target")
+        downloads.cloudSyncDeleteAfterUpload().set(true)
+        val target = checkNotNull(downloads.cloudSyncTargetId())
+
+        assertEquals(1, fixture.downloader.queueChaptersForCloudSync(manga, listOf(chapter), false).uploadsQueued)
+        downloads.cloudSyncDeleteAfterUpload().set(false)
+        assertFalse(fixture.downloader.runCloudUploads(networkAllowed = { true }))
+        assertTrue(downloads.isChapterUploadedToCloud(chapter.id, target))
+        assertTrue(archive.isFile)
     }
 
     @Test
@@ -517,8 +547,69 @@ class WebDavDownloadIntegrationTest {
         val existing = "Different contents".toByteArray()
         server.files[conflictPath] = existing
         assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(first), autoStart = false).uploadsQueued)
-        await { downloads.isChapterUploadedToCloud(first.id, newTarget) && downloader.uploadQueueState.value.isEmpty() }
+        await { downloader.uploadQueueState.value.singleOrNull()?.status == Download.State.ERROR }
+        assertFalse(downloads.isChapterUploadedToCloud(first.id, newTarget))
         assertArrayEquals(existing, server.files[conflictPath])
+    }
+
+    @Test
+    fun aParkedChapterDoesNotBlockAnotherTargetAndBothUploadsSurviveRestart() = runBlocking {
+        downloads.saveCloudSyncWebDavConnection(server.url, "user", "pass")
+        downloads.cloudSyncDestination().set("/first-target")
+        val firstTarget = checkNotNull(downloads.cloudSyncTargetId())
+        val chapter = chapters.first()
+        val first = createDownloader()
+        val downloader = first.downloader
+        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(chapter), false).downloadsQueued)
+
+        downloads.cloudSyncDestination().set("/second-target")
+        val secondTarget = checkNotNull(downloads.cloudSyncTargetId())
+        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(chapter), false).downloadsQueued)
+        assertEquals(setOf(firstTarget, secondTarget), downloader.queueState.value.map { it.cloudSyncTarget }.toSet())
+        assertTrue(downloader.start())
+        await {
+            downloader.queueState.value.singleOrNull()?.cloudSyncTarget == firstTarget &&
+                downloader.uploadQueueState.value.singleOrNull()?.cloudSyncTarget == secondTarget
+        }
+
+        downloads.cloudSyncDestination().set("/first-target")
+        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(chapter), false).uploadsQueued)
+        downloader.pauseCloudUpload(chapter.id, firstTarget)
+        first.scope.coroutineContext.job.cancelAndJoin()
+
+        downloads.cloudSyncDestination().set("/second-target")
+        val restored = createDownloader(processUploads = true).downloader
+        await { downloads.isChapterUploadedToCloud(chapter.id, secondTarget) }
+        assertFalse(downloads.isChapterUploadedToCloud(chapter.id, firstTarget))
+        assertEquals(firstTarget, restored.uploadQueueState.value.single().cloudSyncTarget)
+        assertEquals(Download.State.PAUSED, restored.uploadQueueState.value.single().status)
+        assertTrue(server.files.keys.any { it.startsWith("/second-target/") })
+        assertFalse(server.files.keys.any { it.startsWith("/first-target/") })
+    }
+
+    @Test
+    fun noSelectedCategoryKeepsOrdinaryDownloadsLocalButAllowsManualSync() = runBlocking {
+        downloads.saveCloudSyncWebDavConnection(server.url, "user", "pass")
+        downloads.cloudSyncDestination().set("/target")
+        downloads.cloudSyncDeleteAfterUpload().set(true)
+        val target = checkNotNull(downloads.cloudSyncTargetId())
+        assertFalse(downloads.remoteSyncCategories().isSet())
+        val (scope, downloader) = createDownloader()
+        val chapter = chapters.first()
+
+        downloader.queueChapters(manga, listOf(chapter), autoStart = false)
+        assertTrue(downloader.start())
+        await { downloader.queueState.value.isEmpty() && !downloader.isRunning }
+
+        assertTrue(downloader.uploadQueueState.value.isEmpty())
+        assertTrue(server.files.isEmpty())
+        val archive = root.walkTopDown().single { it.extension == "cbz" }
+        assertTrue(archive.isFile)
+
+        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(chapter), autoStart = false).uploadsQueued)
+        awaitCloudUploads(downloader) { downloads.isChapterUploadedToCloud(chapter.id, target) }
+        assertTrue(server.files.keys.any { it.endsWith(".cbz") })
+        scope.coroutineContext.job.cancelAndJoin()
     }
 
     @Test
@@ -529,11 +620,14 @@ class WebDavDownloadIntegrationTest {
         downloads.cloudSyncDestination().set("/target")
         downloads.cloudSyncEnabled().set(true)
         downloads.cloudSyncDeleteAfterUpload().set(true)
+        downloads.remoteSyncCategories().set(setOf("5"))
         assertTrue(downloads.cloudSyncPreferRemoteDownloads().get())
 
         val target = checkNotNull(downloads.cloudSyncTargetId())
         val chapter = chapters.first()
-        val (_, downloader) = createDownloader()
+        val fixture = createDownloader()
+        val downloader = fixture.downloader
+        await { fixture.sync.canTransfer(manga.id, target) }
 
         suspend fun downloadChapter() {
             downloader.queueChapters(manga, listOf(chapter), autoStart = false)
@@ -591,9 +685,11 @@ class WebDavDownloadIntegrationTest {
         downloads.cloudSyncPassword().set("pass")
         downloads.cloudSyncDestination().set("/target")
         downloads.cloudSyncEnabled().set(true)
+        downloads.remoteSyncCategories().set(setOf("5"))
         val target = checkNotNull(downloads.cloudSyncTargetId())
         val fixture = createDownloader()
         val downloader = fixture.downloader
+        await { fixture.sync.canTransfer(manga.id, target) }
         val (first, second) = chapters
 
         suspend fun download(chapter: Chapter) {
@@ -630,6 +726,59 @@ class WebDavDownloadIntegrationTest {
         assertTrue(root.walkTopDown().any { it.name == "001.png" && it.parentFile?.name == "Chapter 2" })
         assertFalse(root.walkTopDown().any { it.extension == "cstr" })
         assertArrayEquals(oldBytes, server.files[oldPath])
+    }
+
+    @Test
+    fun localComicsUseAnIndependentWebDavLoginToReadCstr() = runBlocking {
+        val image = File(root, "01.png")
+        val bitmap = Bitmap.createBitmap(4, 6, Bitmap.Config.ARGB_8888)
+        try {
+            image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        } finally {
+            bitmap.recycle()
+        }
+        val fixture = File(root, "fixture.cstr").apply { createNewFile() }
+        writeCstrArchive(
+            root,
+            checkNotNull(UniFile.fromFile(fixture)),
+            listOf(checkNotNull(UniFile.fromFile(image))),
+            org.json.JSONObject(),
+            null,
+        )
+        val encodedPath = "/reading/Comic%20One.CSTR"
+        server.files[encodedPath] = fixture.readBytes()
+        server.directoryListing = """
+            <d:multistatus xmlns:d="DAV:">
+                <d:response><d:href>$encodedPath</d:href>
+                    <d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+                </d:response>
+                <d:response><d:href>http://other.invalid/reading/Unexpected.CSTR</d:href>
+                    <d:propstat><d:prop><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+                </d:response>
+            </d:multistatus>
+        """.trimIndent()
+        downloads.cloudSyncUsername().set("another-account")
+        val library = RemoteComicLibrary(context, storage)
+        val connection = checkNotNull(
+            RemoteComicConnection.create(RemoteComicProtocol.WebDav, "${server.url}/reading/", "user", "pass"),
+        )
+        val entry = library.list(connection, emptyList()).single()
+        assertEquals("Comic One.CSTR", entry.name)
+        assertTrue(server.fileGets.isEmpty())
+        library.save(connection)
+        val url = library.bookUrl(connection, listOf(entry.name), directory = false)
+        val book = checkNotNull(library.resolve(url))
+        assertEquals("Comic One", book.title)
+        val copy = book.downloadArchive()
+        try {
+            val archive = CstrArchive(checkNotNull(UniFile.fromFile(copy)))
+            assertEquals(1, archive.pageCount)
+            assertTrue(image.readBytes().contentEquals(archive.openPage(0).use { it.readBytes() }))
+            assertEquals(listOf(encodedPath), server.fileGets.toList())
+            assertEquals("another-account", downloads.cloudSyncUsername().get())
+        } finally {
+            copy.delete()
+        }
     }
 
     @Test
@@ -798,6 +947,12 @@ class WebDavDownloadIntegrationTest {
             downloader.releaseCloudStorage(manga, target),
         )
         assertTrue(localArchive.isFile)
+        server.files[remoteChapterTwo] = bytes.copyOf().apply { this[0] = (this[0].toInt() xor 1).toByte() }
+        assertEquals(
+            CloudStorageReleaseResult(kept = 1, reasons = mapOf(CloudStorageReleaseReason.RemoteMismatch to 1)),
+            downloader.releaseCloudStorage(manga, target),
+        )
+        assertTrue(localArchive.isFile)
         server.files[remoteChapterTwo] = bytes
         assertEquals(CloudStorageReleaseResult(released = 1), downloader.releaseCloudStorage(manga, target))
         assertFalse(localArchive.exists())
@@ -825,11 +980,13 @@ class WebDavDownloadIntegrationTest {
         val remoteFolder = remoteChapterTwo.substringBeforeLast('/') + "/"
         server.files["${remoteFolder}nested/extra.cbz"] = byteArrayOf(1, 2)
         server.files["/target/another-manga/keep.cbz"] = byteArrayOf(3)
+        server.files["/target/legacy-shared/keep.cbz"] = byteArrayOf(4)
+        downloads.markRemoteSyncMangaFolder(manga.id, target, "/target/legacy-shared")
         var removedFromLibrary = false
-        downloader.deleteRemoteManga(manga, emptyList()) { removedFromLibrary = true }
+        downloader.deleteRemoteManga(manga) { removedFromLibrary = true }
         assertTrue(removedFromLibrary)
         assertEquals(listOf(remoteFolder), server.deletedCollections.toList())
-        assertEquals(setOf("/target/another-manga/keep.cbz"), server.files.keys)
+        assertEquals(setOf("/target/another-manga/keep.cbz", "/target/legacy-shared/keep.cbz"), server.files.keys)
         assertTrue(chapters.none { downloads.isChapterUploadedToCloud(it.id, target) })
     }
 
@@ -1357,8 +1514,8 @@ class WebDavDownloadIntegrationTest {
         assertTrue(downloads.isChapterUploadedToCloud(first.id, target))
         assertFalse(downloads.isChapterUploadedToCloud(chapters.last().id, target))
         assertEquals(setOf("$target:${manga.id}:$remoteFolder"), downloads.remoteSyncMangaFolders().get())
-        assertEquals(listOf("PROPFIND", "PROPFIND"), server.releaseLookups.toList())
-        assertTrue(server.fileGets.isEmpty())
+        assertEquals(listOf("PROPFIND", "PROPFIND", "PROPFIND"), server.releaseLookups.toList())
+        assertEquals(listOf(remotePath), server.fileGets.toList())
         assertEquals(0, server.conditionedPuts.get())
 
         downloader.clearQueue()
@@ -1369,6 +1526,58 @@ class WebDavDownloadIntegrationTest {
         assertArrayEquals(bytes, root.walkTopDown().single { it.extension == "cbz" }.readBytes())
         assertEquals(1, server.images.get())
         assertEquals(0, server.conditionedPuts.get())
+    }
+
+    @Test
+    fun cloudOnlyReaderUsesKnownArchiveWithoutItsExtensionAndKeepsRecordsOnPermissionErrors() = runBlocking {
+        downloads.saveCloudSyncWebDavConnection(server.url, "user", "pass")
+        downloads.cloudSyncDestination().set("/target")
+        downloads.cloudSyncDeleteAfterUpload().set(true)
+        val target = checkNotNull(downloads.cloudSyncTargetId())
+        val (scope, downloader, _, manager) = createDownloader()
+        val chapter = chapters.first()
+
+        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(chapter), autoStart = false).downloadsQueued)
+        assertTrue(downloader.start())
+        awaitCloudUploads(downloader) { downloads.isChapterUploadedToCloud(chapter.id, target) }
+        val (path, remoteBytes) = server.files.entries.single { it.key.endsWith(".cbz") }
+        val stub = tachiyomi.domain.source.model.StubSource.from(source)
+
+        server.rejectImages = true
+        val readerArchive = checkNotNull(manager.openSyncedChapterArchive(manga, chapter, stub))
+        try {
+            assertArrayEquals(remoteBytes, readerArchive.openInputStream().use { it.readBytes() })
+            assertEquals(1, server.images.get())
+        } finally {
+            readerArchive.delete()
+        }
+        assertFalse(root.walkTopDown().any { it.extension == "cbz" })
+
+        server.fileGetFailure = 403
+        assertNull(manager.openSyncedChapterArchive(manga, chapter, stub))
+        assertTrue(downloads.isChapterUploadedToCloud(chapter.id, target))
+
+        server.fileGetFailure = null
+        server.files.remove(path)
+        assertNull(manager.openSyncedChapterArchive(manga, chapter, stub))
+        assertFalse(downloads.isChapterUploadedToCloud(chapter.id, target))
+
+        server.rejectImages = false
+        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(chapter), autoStart = false).downloadsQueued)
+        assertTrue(downloader.start())
+        awaitCloudUploads(downloader) { downloads.isChapterUploadedToCloud(chapter.id, target) }
+        assertTrue(server.files.containsKey(path))
+
+        downloads.clearRemoteSyncManga(manga.id, target, listOf(chapter.id))
+        server.rejectImages = true
+        val sourceRequests = server.images.get()
+        downloader.queueChapters(manga, listOf(chapter), autoStart = false)
+        assertTrue(downloader.start())
+        await { downloader.queueState.value.isEmpty() && !downloader.isRunning }
+        assertTrue(downloads.isChapterUploadedToCloud(chapter.id, target))
+        assertArrayEquals(server.files.getValue(path), root.walkTopDown().single { it.extension == "cbz" }.readBytes())
+        assertEquals(sourceRequests, server.images.get())
+        scope.coroutineContext.job.cancelAndJoin()
     }
 
     @Test
@@ -1807,7 +2016,7 @@ class WebDavDownloadIntegrationTest {
             rows.zip(actions).forEach { (download, action) ->
                 selected.set(0)
                 scenario.onActivity {
-                    val id = DownloadItem.stableId(download.chapter.id, isUpload = true)
+                    val id = (list.adapter as DownloadAdapter).transferId(download, isUpload = true)
                     val holder = checkNotNull(list.findViewHolderForItemId(id))
                     val progress = holder.itemView.findViewById<View>(R.id.download_progress)
                     assertEquals(
@@ -2052,11 +2261,15 @@ private class DavTestServer : AutoCloseable {
 
     @Volatile var failNextPut = false
 
+    @Volatile var failNextMove = false
+
     @Volatile var disconnectNextPut = false
 
     @Volatile var rejectImages = false
 
     @Volatile var fileListingFailure: Int? = null
+
+    @Volatile var fileGetFailure: Int? = null
 
     @Volatile var beforeHead: ((String) -> Int?)? = null
 
@@ -2115,6 +2328,10 @@ private class DavTestServer : AutoCloseable {
         when (method) {
             "GET" -> {
                 fileGets += path
+                fileGetFailure?.let { failure ->
+                    respond(socket, failure)
+                    return
+                }
                 files[path]?.let { respond(socket, 200, it) } ?: respond(socket, 404)
             }
             "HEAD" -> {
@@ -2132,12 +2349,13 @@ private class DavTestServer : AutoCloseable {
                     return
                 }
                 if (headers["depth"] == "0" && !path.endsWith('/')) {
-                    if (!files.containsKey(path)) {
+                    val existing = files[path]
+                    if (existing == null) {
                         respond(socket, 404)
                     } else {
                         val xml = """
                             <d:multistatus xmlns:d="DAV:"><d:response><d:href>$path</d:href>
-                            <d:propstat><d:prop><d:resourcetype/></d:prop>
+                            <d:propstat><d:prop><d:resourcetype/><d:getetag>"${existing.contentHashCode()}"</d:getetag></d:prop>
                             <d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>
                         """.trimIndent()
                         respond(socket, 207, xml.toByteArray(), "application/xml")
@@ -2174,6 +2392,20 @@ private class DavTestServer : AutoCloseable {
                     checkNotNull(directoryListing)
                 }
                 respond(socket, 207, listing.toByteArray(), "application/xml")
+            }
+            "MOVE" -> {
+                val destination = checkNotNull(headers["destination"])
+                val target = URI(destination).rawPath
+                val original = checkNotNull(files[target])
+                check(headers["if"] == "<$destination> ([\"${original.contentHashCode()}\"])")
+                check(headers["overwrite"] == "T")
+                if (failNextMove) {
+                    failNextMove = false
+                    respond(socket, 503)
+                } else {
+                    files[target] = checkNotNull(files.remove(path))
+                    respond(socket, 204)
+                }
             }
             "DELETE" -> {
                 if (path.endsWith("/")) {

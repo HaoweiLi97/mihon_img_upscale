@@ -1,9 +1,17 @@
 package eu.kanade.tachiyomi.data.download
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Test
 
 class CloudSyncChapterActionTest {
+    @Test
+    fun `cloud directory uses stable source and work identity`() {
+        val owned = ownedCloudMangaDirectory("/books", 42, "/title/one")
+        assertEquals(owned, ownedCloudMangaDirectory("/books/", 42, "/title/one"))
+        assertNotEquals(owned, ownedCloudMangaDirectory("/books", 43, "/title/one"))
+        assertNotEquals(owned, ownedCloudMangaDirectory("/books", 42, "/title/two"))
+    }
 
     @Test
     fun `cover distinguishes active transfers from stored copies`() {

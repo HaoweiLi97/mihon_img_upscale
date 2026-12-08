@@ -9,7 +9,9 @@ import tachiyomi.core.common.util.system.ImageUtil
 object LocalBook {
     const val PREFIX = "local-file:"
 
-    fun isBook(url: String): Boolean = url.startsWith(PREFIX)
+    fun isBook(url: String): Boolean = url.startsWith(PREFIX) || isRemoteBook(url)
+
+    fun isRemoteBook(url: String): Boolean = url.startsWith(RemoteComicLibrary.BOOK_PREFIX)
 
     fun url(file: UniFile): String = PREFIX + file.uri.toString()
 
@@ -23,7 +25,10 @@ object LocalBook {
     fun isSupported(file: UniFile): Boolean = file.isDirectory || isImage(file) || isComic(file)
 
     fun isComic(file: UniFile): Boolean = !file.isDirectory &&
-        (Archive.isSupported(file) || file.extension.equals("epub", true))
+        (Archive.isSupported(file) || Format.isCstr(file) || file.extension.equals("epub", true))
+
+    internal fun isComicName(name: String): Boolean =
+        Archive.isSupportedName(name) || name.endsWith(".cstr", true) || name.endsWith(".epub", true)
 
     fun visibleFiles(files: List<UniFile>): List<UniFile> = files
         .filter { !it.name.orEmpty().startsWith('.') && isSupported(it) }

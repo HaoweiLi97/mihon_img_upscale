@@ -149,7 +149,8 @@ class SyncChaptersWithSource(
         val removedChapters = dbChapters.filterNot { it.url in sourceUrls }
 
         // The source no longer lists these, so their queued downloads could only fail
-        removedChapters.mapNotNull { downloadManager.getQueuedDownloadOrNull(it.id) }
+        val removedIds = removedChapters.mapTo(HashSet()) { it.id }
+        downloadManager.queueState.value.filter { it.chapter.id in removedIds }
             .takeIf { it.isNotEmpty() }
             ?.let { downloadManager.cancelQueuedDownloads(it) }
 

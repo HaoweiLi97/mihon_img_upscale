@@ -7,7 +7,11 @@ import android.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hippo.unifile.UniFile
+import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.ui.reader.loader.CstrPageLoader
 import kotlinx.coroutines.runBlocking
+import mihon.core.archive.CstrArchive
+import mihon.core.archive.writeCstrArchive
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -16,6 +20,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.source.local.image.LocalThumbnailLoader
+import tachiyomi.source.local.io.Format
+import tachiyomi.source.local.io.LocalBook
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -68,6 +75,73 @@ class CstrArchiveTest {
         }
     }
 
+    @Test
+    fun opensAnExternalCstrFromTheLocalBrowserInPageOrder() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("local-reader-", ".CSTR", context.cacheDir)
+        try {
+            // ComicStream's CSTR v1 reference file has no cover or thumbnails and three color strips.
+            file.writeBytes(
+                """
+                4353545201000000020000000300000020000000000000005c00000012000000
+                02000000040000000000000002000000
+                02000000020000000200000001000000
+                0200000001000000000000000000000024000000
+                0200000001000000240000000000000024000000
+                0200000001000000480000000000000024000000
+                7b227469746c65223a22e6a0b7e58c85227d
+                524946461c000000574542505650384c0f0000002f014000000710f58ffe0722a2ff0100
+                524946461c000000574542505650384c0f0000002f014000000750c0ccfe0722a2ff0100
+                524946461c000000574542505650384c0f0000002f014000000710d1fffe0722a2ff0100
+                """.trimIndent().replace("\n", "").hexToByteArray(),
+            )
+            val localFile = checkNotNull(UniFile.fromFile(file))
+            assertEquals(listOf(localFile), LocalBook.visibleFiles(listOf(localFile)))
+            val format = Format.valueOf(localFile) as Format.Cstr
+            val thumbnail = checkNotNull(LocalThumbnailLoader(context).load(format.file))
+            val cover = checkNotNull(BitmapFactory.decodeFile(thumbnail.absolutePath))
+            try {
+                assertTrue(Color.red(cover.getPixel(0, 0)) > 200)
+            } finally {
+                cover.recycle()
+                thumbnail.delete()
+            }
+
+            val loader = CstrPageLoader(format.file)
+            try {
+                val pages = loader.getPages()
+                assertEquals(listOf(0, 1), pages.map { it.index })
+                assertTrue(pages.all { it.status == Page.State.Ready })
+                pages.forEachIndexed { index, page ->
+                    val bitmap = checkNotNull(page.stream).invoke().use { checkNotNull(BitmapFactory.decodeStream(it)) }
+                    try {
+                        assertEquals(2, bitmap.width)
+                        if (index == 0) {
+                            assertEquals(4, bitmap.height)
+                            assertTrue(Color.red(bitmap.getPixel(0, 0)) > 200)
+                            assertTrue(Color.green(bitmap.getPixel(0, 3)) > 100)
+                        } else {
+                            assertEquals(2, bitmap.height)
+                            assertEquals(Color.BLUE, bitmap.getPixel(0, 0))
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                val preview = checkNotNull(pages.first().loadPreview?.invoke())
+                try {
+                    assertTrue(Color.red(preview.getPixel(0, 0)) > 200)
+                } finally {
+                    preview.recycle()
+                }
+            } finally {
+                loader.recycle()
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test
     fun preservesOriginalPageBytesAndEmbedsPreviews() = runBlocking {
@@ -113,7 +187,12 @@ class CstrArchiveTest {
             assertEquals(options.outWidth, header.getShort(44).toInt())
             assertEquals(options.outHeight, header.getShort(46).toInt())
             val archive = CstrArchive(destination)
-            assertEquals(listOf("jpg", "png", "webp", "avif", "webp"), (0 until archive.pageCount).map(archive::pageExtension))
+            val coverBytes = archive.openCover().use { it.readBytes() }
+            assertArrayEquals(bytes.copyOfRange(coverOffset, coverOffset + coverSize), coverBytes)
+            assertEquals(
+                listOf("jpg", "png", "webp", "avif", "webp"),
+                (0 until archive.pageCount).map(archive::pageExtension),
+            )
             originals.forEachIndexed { index, original ->
                 assertArrayEquals(original.readBytes(), archive.openPage(index).use { it.readBytes() })
             }
@@ -127,6 +206,53 @@ class CstrArchiveTest {
         } finally {
             bitmap.recycle()
             directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun skipsAnimatedWebpAndUsesTheFirstRemainingPageForTheCover() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val cache = instrumentation.targetContext.cacheDir
+        val image = File.createTempFile("cstr-animated-", ".webp", cache)
+        val still = File.createTempFile("cstr-still-", ".png", cache)
+        val packed = File.createTempFile("cstr-animated-", ".cstr", cache)
+        val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
+        try {
+            instrumentation.context.assets.open("cstr-animated.webp").use { input ->
+                image.outputStream().use { input.copyTo(it) }
+            }
+            bitmap.eraseColor(Color.BLUE)
+            still.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            val animatedPage = checkNotNull(UniFile.fromFile(image))
+            val stillPage = checkNotNull(UniFile.fromFile(still))
+            val destination = checkNotNull(UniFile.fromFile(packed))
+            writeCstrArchive(cache, destination, listOf(animatedPage, stillPage), JSONObject(), null)
+
+            val archive = CstrArchive(destination)
+            assertEquals(1, archive.pageCount)
+            assertEquals("png", archive.pageExtension(0))
+            assertArrayEquals(still.readBytes(), archive.openPage(0).use { it.readBytes() })
+            val preview = checkNotNull(archive.readPreview(0))
+            try {
+                assertEquals(4, preview.width)
+                assertEquals(3, preview.height)
+            } finally {
+                preview.recycle()
+            }
+            val header = ByteBuffer.wrap(packed.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(4, header.getShort(44).toInt())
+            assertEquals(3, header.getShort(46).toInt())
+
+            val failure = runCatching {
+                writeCstrArchive(cache, destination, listOf(animatedPage), JSONObject(), null)
+            }.exceptionOrNull()
+            assertTrue(failure is IOException)
+            assertEquals("CSTR has no pages after skipping animated WebP images", failure?.message)
+        } finally {
+            bitmap.recycle()
+            image.delete()
+            still.delete()
+            packed.delete()
         }
     }
 

@@ -2,9 +2,12 @@ package eu.kanade.tachiyomi.data.download
 
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.network.await
-import kotlinx.coroutines.ensureActive
+import eu.kanade.tachiyomi.network.parseDavDocument
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.CacheControl
 import okhttp3.Credentials
 import okhttp3.Headers
@@ -24,7 +27,8 @@ import org.xml.sax.SAXException
 import tachiyomi.core.common.util.lang.withIOContext
 import java.io.IOException
 import java.io.InputStream
-import javax.xml.parsers.DocumentBuilderFactory
+import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
 
 internal class WebDavStorage(
     private val config: WebDavConfig,
@@ -66,9 +70,12 @@ internal class WebDavStorage(
         if (existing != null && !overwrite) return@withIOContext false
         // Chapter and metadata uploads can share a directory even across storage instances.
         val directory = directoryLock.withLock { ensureDirectory(remoteDirectory) }
-        if (existing != null) deleteRemoteFile(directory, fileName, existing.etag)
         val mediaType = if (fileName.endsWith(".cbz", ignoreCase = true)) CBZ_MEDIA_TYPE else GENERIC_BINARY_MEDIA_TYPE
-        val uploaded = putNewFile(directory, fileName, file, mediaType, onProgress)
+        val uploaded = if (existing == null) {
+            putNewFile(directory, fileName, file, mediaType, onProgress)
+        } else {
+            replaceFile(directory, fileName, file, mediaType, existing, onProgress)
+        }
         if (!uploaded && overwrite) error("The remote file changed during upload: $fileName")
         if (uploaded) onProgress(100)
         uploaded
@@ -136,11 +143,11 @@ internal class WebDavStorage(
 
     private data class UploadDestination(val etag: String?)
 
-    override suspend fun downloadArchive(
+    override suspend fun <T : Any> withRemoteFile(
         remoteDirectory: String,
         fileName: String,
-        file: UniFile,
-    ): Boolean = withIOContext {
+        read: suspend (InputStream) -> T,
+    ): T? = withIOContext {
         val request = Request.Builder()
             .url(config.resolveUrl(remoteDirectory, fileName))
             .headers(config.authHeaders())
@@ -148,19 +155,9 @@ internal class WebDavStorage(
             .get()
             .build()
         client.newCall(request).await().use { response ->
-            if (response.code == 404) return@withIOContext false
+            if (response.code == 404 || response.code == 410) return@withIOContext null
             check(response.code == 200) { "WebDAV download failed: HTTP ${response.code}" }
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            file.openOutputStream().use { output ->
-                val input = response.body.byteStream()
-                while (true) {
-                    ensureActive()
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    output.write(buffer, 0, read)
-                }
-            }
-            true
+            read(response.body.byteStream())
         }
     }
 
@@ -288,23 +285,53 @@ internal class WebDavStorage(
         return null
     }
 
-    private suspend fun deleteRemoteFile(
+    private suspend fun replaceFile(
         remoteDirectory: String,
         fileName: String,
-        etag: String?,
-    ) = withIOContext {
-        val effectiveRemoteDirectory = normalizePath(remoteDirectory)
-        val request = Request.Builder()
-            .url(config.resolveUrl(effectiveRemoteDirectory, fileName))
-            .headers(config.authHeaders())
-            .apply { etag?.let { header("If-Match", it) } }
-            .delete()
-            .build()
-
-        client.newCall(request).await().use { response ->
-            if (response.code == 404) return@withIOContext
-            if (response.code !in SUCCESS_CODES) {
-                throw IllegalStateException("WebDAV delete failed: HTTP ${response.code}")
+        file: UniFile,
+        mediaType: MediaType,
+        existing: UploadDestination,
+        onProgress: (Int) -> Unit,
+    ): Boolean {
+        val temporaryName = "mihon-upload-${UUID.randomUUID()}.tmp"
+        val temporaryUrl = config.resolveUrl(remoteDirectory, temporaryName)
+        val destination = config.resolveUrl(remoteDirectory, fileName)
+        var cleanup = true
+        try {
+            if (!putNewFile(remoteDirectory, temporaryName, file, mediaType, onProgress)) {
+                cleanup = false
+                throw IOException("The WebDAV temporary upload path is already in use")
+            }
+            val request = Request.Builder()
+                .url(temporaryUrl)
+                .headers(config.authHeaders())
+                .header("Destination", destination.toString())
+                .header("Overwrite", "T")
+                .apply { existing.etag?.let { header("If", "<$destination> ([$it])") } }
+                .method("MOVE", null)
+                .build()
+            uploadClient.newCall(request).await().use { response ->
+                if (response.code == 412) return false
+                if (response.code !in SUCCESS_CODES) {
+                    throw CloudStorageHttpException(
+                        response.code,
+                        "WebDAV replacement failed: HTTP ${response.code}",
+                        response.header("Retry-After")?.toLongOrNull(),
+                    )
+                }
+                cleanup = false
+            }
+            return true
+        } finally {
+            if (cleanup) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(5.seconds) {
+                        runCatching {
+                            val request = Request.Builder().url(temporaryUrl).headers(config.authHeaders()).delete().build()
+                            client.newCall(request).await().close()
+                        }
+                    }
+                }
             }
         }
     }
@@ -451,12 +478,6 @@ internal class WebDavStorage(
             .distinctBy { it.path }
             .sortedWith(compareBy({ it.path != "/" }, { it.name.lowercase() }))
     }
-
-    private fun parseDavDocument(input: InputStream) = DocumentBuilderFactory.newInstance()
-        .apply { isNamespaceAware = true }
-        .newDocumentBuilder()
-        .apply { setEntityResolver { _, _ -> throw SAXException("External entities are unsupported") } }
-        .parse(input)
 
     private fun Element.firstTextByTagName(localName: String, namespace: String = "*"): String? {
         return getElementsByTagNameNS(namespace, localName)

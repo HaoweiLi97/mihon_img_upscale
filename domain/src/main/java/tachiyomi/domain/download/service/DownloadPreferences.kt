@@ -47,6 +47,20 @@ class DownloadPreferences(
 
     fun cloudSyncPassword() = preferenceStore.getString(CLOUD_SYNC_PASSWORD_PREF_KEY, "")
 
+    @Synchronized
+    fun saveCloudSyncWebDavConnection(url: String, username: String, password: String) {
+        val sameAccount = cloudSyncUrl().get().trim().trimEnd('/') == url.trim().trimEnd('/') &&
+            cloudSyncUsername().get() == username
+        if (!sameAccount) {
+            cloudSyncEnabled().set(false)
+            cloudSyncDestination(CloudSyncStorage.WebDav).delete()
+            cloudSyncUrl().set(url)
+            cloudSyncUsername().set(username)
+        }
+        cloudSyncPassword().set(password)
+        cloudSyncEnabled().set(true)
+    }
+
     fun cloudSyncStorage() = preferenceStore.getEnum("cloud_sync_storage", CloudSyncStorage.WebDav)
 
     fun cloudSyncOneDriveId() = preferenceStore.getString(Preference.appStateKey("cloud_sync_onedrive_id"), "")
@@ -178,6 +192,21 @@ class DownloadPreferences(
         val entry = "$prefix${upload.size ?: 0}:${upload.directory.trimEnd('/')}/${upload.fileName}"
         val uploads = preference.get()
         if (entry !in uploads) preference.set(uploads.filterNot { it.startsWith(prefix) }.toSet() + entry)
+    }
+
+    @Synchronized
+    fun forgetMissingCloudChapter(
+        mangaId: Long,
+        chapterId: Long,
+        targetId: String,
+        previousUpload: CloudChapterUpload?,
+    ) {
+        if (cloudChapterUploads(mangaId, targetId)[chapterId] != previousUpload) return
+        val uploads = cloudChapterUploadPreference(mangaId, targetId)
+        val prefix = "$chapterId:"
+        uploads.set(uploads.get().filterNot { it.startsWith(prefix) }.toSet())
+        val uploaded = cloudUploadedChapterIds()
+        uploaded.set(uploaded.get() - "$targetId:$chapterId")
     }
 
     fun uploadedMetaInfoHash(mangaId: Long, targetId: String): String? {

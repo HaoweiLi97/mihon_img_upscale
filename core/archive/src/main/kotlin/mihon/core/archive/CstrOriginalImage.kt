@@ -1,7 +1,10 @@
-package eu.kanade.tachiyomi.data.download
+package mihon.core.archive
 
 import ca.mpreg.imagedecoder.ImageDecoder
 import com.hippo.unifile.UniFile
+import okio.ByteString.Companion.encodeUtf8
+import okio.buffer
+import okio.source
 import java.io.DataInputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -15,6 +18,16 @@ internal enum class CstrCodec(val id: Int, val extension: String) {
 }
 
 internal data class CstrOriginalImage(val codec: CstrCodec, val bytes: ByteArray)
+
+internal fun UniFile.isMultiFrameWebp(): Boolean {
+    val hasAnimation = openInputStream().source().buffer().use { source ->
+        source.request(21) && source.rangeEquals(0, webpRiff) && source.rangeEquals(8, webpExtended) &&
+            source.buffer[20].toInt() and 2 != 0
+    }
+    return hasAnimation && openInputStream().use { input ->
+        ImageDecoder.open(input).use { it.format == ImageDecoder.Format.WEBP && it.pages > 1 }
+    }
+}
 
 internal fun UniFile.readCstrOriginal(width: Int, height: Int): CstrOriginalImage? {
     val size = length()
@@ -123,6 +136,8 @@ private inline fun ByteBuffer.visitBoxes(start: Int, end: Int, visit: (Int, Int,
 
 private fun fourCc(value: String) = ByteBuffer.wrap(value.encodeToByteArray()).int
 
+private val webpRiff = "RIFF".encodeUtf8()
+private val webpExtended = "WEBPVP8X".encodeUtf8()
 private val pngAnimationControl = fourCc("acTL")
 private val pngImageData = fourCc("IDAT")
 private val avifFileType = fourCc("ftyp")

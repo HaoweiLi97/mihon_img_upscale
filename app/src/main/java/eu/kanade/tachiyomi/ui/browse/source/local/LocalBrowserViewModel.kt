@@ -36,6 +36,9 @@ import tachiyomi.source.local.LocalSource
 import tachiyomi.source.local.image.LocalThumbnailLoader
 import tachiyomi.source.local.io.LocalBook
 import tachiyomi.source.local.io.LocalSourceFileSystem
+import tachiyomi.source.local.io.RemoteComicConnection
+import tachiyomi.source.local.io.RemoteComicLibrary
+import tachiyomi.source.local.io.RemoteComicProtocol
 import kotlin.coroutines.coroutineContext
 
 @AssistedInject
@@ -44,6 +47,7 @@ class LocalBrowserViewModel(
     private val fileSystem: LocalSourceFileSystem,
     val preferences: StoragePreferences,
     val thumbnails: LocalThumbnailLoader,
+    private val remoteComics: RemoteComicLibrary,
     private val localSource: LocalSource,
     private val mangaRepository: MangaRepository,
     private val updateMangaFromRemote: UpdateMangaFromRemote,
@@ -64,26 +68,76 @@ class LocalBrowserViewModel(
     val events = eventChannel.receiveAsFlow()
     private var loadJob: Job? = null
     private var path = savedState.get<ArrayList<String>>("local_browser_path")?.toList().orEmpty()
+    private var protocol = RemoteComicProtocol.entries.firstOrNull {
+        it.id == savedState.get<String>("local_browser_protocol")
+    }
+    private var localIdentity = ""
+    private var connections = emptyMap<RemoteComicProtocol, RemoteComicConnection>()
 
     init {
         viewModelScope.launch {
             combine(
                 preferences.localComicDirectory.changes(),
                 preferences.baseStorageDirectory.changes(),
-            ) { local, base -> local.ifBlank { base } }.collect { identity ->
-                if (savedState.get<String>("local_browser_root") != identity) path = emptyList()
-                savedState["local_browser_root"] = identity
+                remoteComics.changes(RemoteComicProtocol.WebDav),
+                remoteComics.changes(RemoteComicProtocol.Smb),
+            ) { local, base, webDav, smb ->
+                local.ifBlank { base } to listOfNotNull(webDav, smb)
+            }.collect { (local, remote) ->
+                localIdentity = local
+                connections = remote.associateBy { it.protocol }
+                if (protocol !in connections) protocol = null
                 refresh()
             }
         }
     }
 
+    fun selectRoot(root: RemoteComicProtocol?) {
+        if (root == protocol || (root != null && root !in connections)) return
+        protocol = root
+        refresh()
+    }
+
     fun refresh() {
         loadJob?.cancel()
-        mutableState.update { it.copy(loading = true, error = false, entries = emptyList()) }
+        val connection = connections[protocol]
+        val identity = connection?.let { "${it.protocol.id}:${it.id}" } ?: localIdentity
+        if (savedState.get<String>("local_browser_root") != identity) path = emptyList()
+        savedState["local_browser_root"] = identity
+        savedState["local_browser_protocol"] = protocol?.id
+        savedState["local_browser_path"] = ArrayList(path)
+        mutableState.update {
+            it.copy(
+                loading = true,
+                error = false,
+                directory = null,
+                entries = emptyList(),
+                protocol = protocol,
+                connections = connections.keys,
+                rootName = protocol?.label.orEmpty(),
+                rootKey = identity,
+                path = path,
+            )
+        }
         val requestedPath = path.toList()
         loadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                if (connection != null) {
+                    val entries = remoteComics.list(connection, requestedPath).map { file ->
+                        Entry(
+                            name = file.name,
+                            directory = file.directory,
+                            image = file.image,
+                            modified = file.modified,
+                            key = remoteComics.bookUrl(connection, requestedPath + file.name, file.directory),
+                        )
+                    }
+                    coroutineContext.ensureActive()
+                    withContext(Dispatchers.Main) {
+                        mutableState.update { it.copy(loading = false, entries = entries) }
+                    }
+                    return@launch
+                }
                 val base = fileSystem.getBrowserDirectory()
                     ?.takeIf { it.isDirectory && it.exists() && it.canRead() }
                     ?: error("Local directory is unavailable")
@@ -104,28 +158,26 @@ class LocalBrowserViewModel(
                     )
                 }
                 coroutineContext.ensureActive()
-                withContext(Dispatchers.Main) { savedState["local_browser_path"] = ArrayList(requestedPath) }
-                mutableState.update {
-                    it.copy(
-                        loading = false,
-                        error = false,
-                        directory = directory,
-                        rootName = base.name.orEmpty(),
-                        rootKey = base.uri.toString(),
-                        path = requestedPath,
-                        entries = entries,
-                    )
+                withContext(Dispatchers.Main) {
+                    mutableState.update {
+                        it.copy(
+                            loading = false,
+                            directory = directory,
+                            rootName = base.name.orEmpty(),
+                            entries = entries,
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                mutableState.update { it.copy(loading = false, error = true, path = requestedPath) }
+                withContext(Dispatchers.Main) { mutableState.update { it.copy(loading = false, error = true) } }
             }
         }
     }
 
     fun enter(entry: Entry) {
-        if (!entry.directory || state.value.loading) return
+        if (!entry.directory || state.value.loading || entry !in state.value.entries) return
         path = path + entry.name
         refresh()
     }
@@ -140,10 +192,21 @@ class LocalBrowserViewModel(
     fun open(entry: Entry? = null, details: Boolean = false) {
         val current = state.value
         if (current.opening || current.loading) return
+        if (entry != null && entry !in current.entries) return
+        val connection = connections[current.protocol]
         val file = when {
             entry == null || entry.image -> current.directory
             else -> entry.file
-        } ?: return
+        }
+        val url = if (connection != null) {
+            if (entry == null || entry.image) {
+                remoteComics.bookUrl(connection, current.path, directory = true)
+            } else {
+                entry.key
+            }
+        } else {
+            file?.let(LocalBook::url) ?: return
+        }
         // The full image list, independent of the search/sort UI, defines reader page indices.
         val imageIndex = if (entry?.image == true) {
             current.entries.filter { it.image }.indexOfFirst { it.key == entry.key }.takeIf { it >= 0 }
@@ -154,8 +217,12 @@ class LocalBrowserViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val remote = SManga.create().apply {
-                    url = LocalBook.url(file)
-                    title = (if (file.isDirectory) file.name else file.nameWithoutExtension).orEmpty()
+                    this.url = url
+                    title = if (file != null) {
+                        (if (file.isDirectory) file.name else file.nameWithoutExtension).orEmpty()
+                    } else {
+                        checkNotNull(remoteComics.resolve(url)).title
+                    }
                 }
                 val manga = mangaRepository.insertNetworkManga(listOf(remote.toDomainManga(LocalSource.ID))).single()
                 if (details) {
@@ -176,7 +243,7 @@ class LocalBrowserViewModel(
     }
 
     data class Entry(
-        val file: UniFile,
+        val file: UniFile? = null,
         val name: String,
         val directory: Boolean,
         val image: Boolean,
@@ -191,6 +258,8 @@ class LocalBrowserViewModel(
         val directory: UniFile? = null,
         val rootName: String = "",
         val rootKey: String = "",
+        val protocol: RemoteComicProtocol? = null,
+        val connections: Set<RemoteComicProtocol> = emptySet(),
         val path: List<String> = emptyList(),
         val entries: List<Entry> = emptyList(),
     )

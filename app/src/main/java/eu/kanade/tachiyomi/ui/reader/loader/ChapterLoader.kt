@@ -48,6 +48,7 @@ class ChapterLoader(
         chapter.state = ReaderChapter.State.Loading
         withContext(Dispatchers.IO) {
             logcat { "Loading pages for ${chapter.chapter.name}" }
+            var ownedLoader: PageLoader? = null
             try {
                 // Online loaders start downloading as soon as their page list is available.
                 chapter.requestedPage = initialPageIndex ?: if (!chapter.chapter.read) {
@@ -56,6 +57,7 @@ class ChapterLoader(
                     chapter.requestedPage
                 }
                 val loader = getPageLoader(chapter)
+                ownedLoader = loader
                 chapter.pageLoader = loader
 
                 val pages = loader.getPages()
@@ -69,6 +71,10 @@ class ChapterLoader(
 
                 chapter.state = ReaderChapter.State.Loaded(pages)
             } catch (e: Throwable) {
+                if (ownedLoader != null && chapter.pageLoader === ownedLoader) {
+                    chapter.pageLoader = null
+                    ownedLoader.recycle()
+                }
                 chapter.state = ReaderChapter.State.Error(e)
                 throw e
             }
@@ -88,6 +94,12 @@ class ChapterLoader(
     private suspend fun getPageLoader(chapter: ReaderChapter): PageLoader {
         val dbChapter = chapter.chapter
         val isDownloaded = downloadManager.isChapterDownloadedOnDisk(dbChapter, manga, source)
+        if (!isDownloaded && source !is LocalSource) {
+            val archive = downloadManager.openSyncedChapterArchive(manga, dbChapter, source)
+            if (archive != null) {
+                return DownloadPageLoader(chapter, manga, source, downloadManager, downloadProvider, archive)
+            }
+        }
         return when {
             isDownloaded -> DownloadPageLoader(
                 chapter,
@@ -96,10 +108,14 @@ class ChapterLoader(
                 downloadManager,
                 downloadProvider,
             )
-            source is LocalSource -> source.getFormat(chapter.chapter.toSChapter()).let { format ->
-                when (format) {
+            source is LocalSource -> {
+                val localChapter = dbChapter.toSChapter()
+                source.getRemoteBook(localChapter)?.let { RemoteComicPageLoader(context, it) } ?: when (
+                    val format = source.getFormat(localChapter)
+                ) {
                     is Format.Directory -> DirectoryPageLoader(format.file, LocalBook.isBook(dbChapter.url))
                     is Format.Archive -> ArchivePageLoader(format.file.archiveReader(context))
+                    is Format.Cstr -> CstrPageLoader(format.file)
                     is Format.Epub -> EpubPageLoader(format.file.epubReader(context))
                 }
             }

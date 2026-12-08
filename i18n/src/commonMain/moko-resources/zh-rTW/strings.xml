@@ -971,8 +971,9 @@
     <string name="cloud_sync_onedrive_login_failed">無法登入 OneDrive，請重試。</string>
     <string name="cloud_sync_destination">同步目的地</string>
     <string name="cloud_sync_delete_after_upload">同步後刪除本機檔案</string>
-    <string name="cloud_sync_prefer_remote_downloads">優先從雲端下載</string>
-    <string name="cloud_sync_prefer_remote_downloads_summary">已同步的章節優先從所選雲端空間下載。雲端副本無法使用時，從原圖源下載。</string>
+    <string name="cloud_sync_scope_explanation">雲端同步儲存章節檔案。更換裝置時，請用備份還原書櫃及閱讀進度。</string>
+    <string name="cloud_sync_prefer_remote_downloads">優先使用雲端副本</string>
+    <string name="cloud_sync_prefer_remote_downloads_summary">閱讀或下載章節時優先使用雲端副本。副本無法使用時，從原圖源取得。</string>
     <string name="pref_cloud_sync_concurrent_uploads">並行雲端上傳數</string>
     <string name="action_add_repo_message">將擴充套件商店新增至 %s。可輸入結尾為 index.min.json、repo.json 或 .pb 的網址。</string>
     <string name="reader_processing_backend">處理路線</string>
@@ -1030,10 +1031,10 @@
     <string name="library_filter_synced">已同步</string>
     <string name="remote_sync_cover_cloud_only">僅雲端</string>
     <string name="remote_sync_cover_local_copy">已同步，本機有副本</string>
-    <string name="remote_sync_delete_folder">同時刪除雲端上的漫畫資料夾</string>
-    <string name="remote_sync_delete_success">已從書櫃和雲端刪除。</string>
+    <string name="remote_sync_delete_folder">同時刪除雲端上可確認歸屬的漫畫資料夾</string>
+    <string name="remote_sync_delete_success">已從書櫃移除，並清理雲端上可確認歸屬的資料夾。</string>
     <string name="remote_sync_delete_failed_count">有 %1$d 部漫畫未能完成刪除。</string>
     <string name="cloud_sync_upload_conflict">遠端已有同名檔案時</string>
     <string name="cloud_sync_upload_conflict_skip">略過上傳</string>
-    <string name="cloud_sync_upload_conflict_overwrite">刪除遠端檔案後重新上傳</string>
+    <string name="cloud_sync_upload_conflict_overwrite">用新上傳的檔案取代</string>
 </resources>

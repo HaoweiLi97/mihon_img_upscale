@@ -125,6 +125,25 @@ class LocalBrowserScreen : Screen() {
                             }
                         },
                     )
+                    if (state.connections.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = state.protocol == null,
+                                onClick = { viewModel.selectRoot(null) },
+                                label = { Text(stringResource(MR.strings.local_browser_device)) },
+                            )
+                            state.connections.forEach { protocol ->
+                                FilterChip(
+                                    selected = state.protocol == protocol,
+                                    onClick = { viewModel.selectRoot(protocol) },
+                                    label = { Text(protocol.label) },
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -178,9 +197,17 @@ class LocalBrowserScreen : Screen() {
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text(stringResource(MR.strings.local_browser_directory_error))
+                        Text(
+                            stringResource(
+                                if (state.protocol == null) {
+                                    MR.strings.local_browser_directory_error
+                                } else {
+                                    MR.strings.local_browser_remote_directory_error
+                                },
+                            ),
+                        )
                         Button(onClick = { navigator.push(LocalBrowserSettingsScreen()) }) {
-                            Text(stringResource(MR.strings.local_browser_directory))
+                            Text(stringResource(MR.strings.local_browser_settings))
                         }
                         if (state.path.isNotEmpty()) {
                             TextButton(onClick = viewModel::up) {
@@ -231,7 +258,11 @@ class LocalBrowserScreen : Screen() {
                                             )
                                         },
                                         thumbnail = {
-                                            if (thumbnails) LocalThumbnail(entry, viewModel.thumbnails)
+                                            if (thumbnails &&
+                                                entry.file != null
+                                            ) {
+                                                LocalThumbnail(entry, viewModel.thumbnails)
+                                            }
                                         },
                                         onClick = {
                                             if (entry.directory) viewModel.enter(entry) else viewModel.open(entry)
@@ -270,8 +301,9 @@ class LocalBrowserScreen : Screen() {
 
 @Composable
 private fun LocalThumbnail(entry: LocalBrowserViewModel.Entry, loader: LocalThumbnailLoader) {
+    val file = entry.file ?: return
     val thumbnail by produceState<File?>(null, entry.key, entry.modified) {
-        value = withContext(Dispatchers.IO) { loader.load(entry.file) }
+        value = withContext(Dispatchers.IO) { loader.load(file) }
     }
     thumbnail?.let {
         AsyncImage(

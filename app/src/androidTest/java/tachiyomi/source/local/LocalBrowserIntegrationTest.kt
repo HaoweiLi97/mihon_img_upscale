@@ -34,6 +34,7 @@ import tachiyomi.source.local.image.LocalThumbnailLoader
 import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalBook
 import tachiyomi.source.local.io.LocalSourceFileSystem
+import tachiyomi.source.local.io.RemoteComicLibrary
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
@@ -57,7 +58,12 @@ class LocalBrowserIntegrationTest {
             override fun path() = Uri.fromFile(workspace).toString()
         }
         preferences = StoragePreferences(provider, InMemoryPreferenceStore())
-        fileSystem = LocalSourceFileSystem(StorageManager(scope, context, preferences), preferences, context)
+        fileSystem = LocalSourceFileSystem(
+            StorageManager(scope, context, preferences),
+            preferences,
+            context,
+            RemoteComicLibrary(context, preferences),
+        )
         thumbnails = LocalThumbnailLoader(context)
         source = LocalSource(context, fileSystem, LocalCoverManager(context, fileSystem, thumbnails))
     }

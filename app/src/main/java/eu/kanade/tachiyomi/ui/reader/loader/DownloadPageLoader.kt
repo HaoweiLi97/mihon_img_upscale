@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.ui.reader.loader
 import android.content.Context
 import android.net.Uri
 import com.hippo.unifile.UniFile
-import eu.kanade.tachiyomi.data.download.CstrArchive
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.source.Source
@@ -25,17 +24,18 @@ internal class DownloadPageLoader(
     private val source: Source,
     private val downloadManager: DownloadManager,
     private val downloadProvider: DownloadProvider,
+    private val cloudArchive: UniFile? = null,
 ) : PageLoader() {
 
     private val context: Context by injectLazy()
 
-    private var archivePageLoader: ArchivePageLoader? = null
+    private var archivePageLoader: PageLoader? = null
 
     override var isLocal: Boolean = true
 
     override suspend fun getPages(): List<ReaderPage> {
         val dbChapter = chapter.chapter
-        val chapterPath = downloadProvider.findChapterDir(dbChapter, manga, source)
+        val chapterPath = cloudArchive ?: downloadProvider.findChapterDir(dbChapter, manga, source)
         return if (chapterPath?.isFile == true) {
             getPagesFromArchive(chapterPath)
         } else {
@@ -45,23 +45,20 @@ internal class DownloadPageLoader(
 
     override fun recycle() {
         super.recycle()
-        archivePageLoader?.recycle()
+        try {
+            archivePageLoader?.recycle()
+        } finally {
+            cloudArchive?.delete()
+        }
     }
 
     private suspend fun getPagesFromArchive(file: UniFile): List<ReaderPage> {
-        if (file.extension == "cstr") {
-            val archive = CstrArchive(file)
-            return List(archive.pageCount) { index ->
-                ReaderPage(index, stream = {
-                    check(!isRecycled)
-                    archive.openPage(index)
-                }).apply {
-                    loadPreview = { if (isRecycled) null else archive.readPreview(index) }
-                    status = Page.State.Ready
-                }
-            }
+        val loader = if (file.extension.equals("cstr", true)) {
+            CstrPageLoader(file)
+        } else {
+            ArchivePageLoader(file.archiveReader(context))
         }
-        val loader = ArchivePageLoader(file.archiveReader(context)).also { archivePageLoader = it }
+        archivePageLoader = loader
         return loader.getPages()
     }
 

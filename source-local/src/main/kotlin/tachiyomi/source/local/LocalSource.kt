@@ -26,6 +26,7 @@ import kotlinx.datetime.atStartOfDayIn
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import logcat.LogPriority
+import mihon.core.archive.CstrArchive
 import mihon.core.archive.archiveReader
 import mihon.core.archive.epubReader
 import nl.adaptivity.xmlutil.core.AndroidXmlReader
@@ -49,6 +50,7 @@ import tachiyomi.source.local.io.Archive
 import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalBook
 import tachiyomi.source.local.io.LocalSourceFileSystem
+import tachiyomi.source.local.io.RemoteComicBook
 import tachiyomi.source.local.metadata.fillMetadata
 import uy.kohesive.injekt.injectLazy
 import java.io.InputStream
@@ -165,6 +167,11 @@ class LocalSource(
 
     // Manga details related
     override suspend fun getMangaDetails(manga: SManga): SManga = withContext(Dispatchers.IO) {
+        if (LocalBook.isRemoteBook(manga.url)) {
+            manga.title = requireRemoteBook(manga.url).title
+            manga.initialized = true
+            return@withContext manga
+        }
         if (LocalBook.isBook(manga.url)) {
             val file = fileSystem.resolveBook(manga.url)
                 ?: error(context.stringResource(MR.strings.chapter_not_found))
@@ -300,6 +307,16 @@ class LocalSource(
 
     // Chapters
     override suspend fun getChapterList(manga: SManga): List<SChapter> = withContext(Dispatchers.IO) {
+        if (LocalBook.isRemoteBook(manga.url)) {
+            requireRemoteBook(manga.url)
+            return@withContext listOf(
+                SChapter.create().apply {
+                    url = manga.url
+                    name = context.stringResource(MR.strings.local_browser_all_pages)
+                    chapter_number = 1f
+                },
+            )
+        }
         if (LocalBook.isBook(manga.url)) {
             val file = fileSystem.resolveBook(manga.url)
                 ?: error(context.stringResource(MR.strings.chapter_not_found))
@@ -316,7 +333,7 @@ class LocalSource(
         val chapters = fileSystem.getFilesInMangaDirectory(manga.url)
             // Only keep supported formats
             .filterNot { it.name.orEmpty().startsWith('.') }
-            .filter { it.isDirectory || Archive.isSupported(it) || it.extension.equals("epub", true) }
+            .filter { it.isDirectory || LocalBook.isComic(it) }
             .map { chapterFile ->
                 SChapter.create().apply {
                     url = "${manga.url}/${chapterFile.name}"
@@ -336,7 +353,7 @@ class LocalSource(
                             format.file.epubReader(context).use { epub ->
                                 epub.fillMetadata(manga, this)
                             }
-                        } else {
+                        } else if (format !is Format.Cstr) {
                             getComicInfoForChapter(chapterFile) { stream ->
                                 setChapterDetailsFromComicInfoFile(stream, this)
                             }
@@ -367,6 +384,13 @@ class LocalSource(
 
     // Unused stuff
     override suspend fun getPageList(chapter: SChapter): List<Page> = throw UnsupportedOperationException("Unused")
+
+    fun getRemoteBook(chapter: SChapter): RemoteComicBook? =
+        if (LocalBook.isRemoteBook(chapter.url)) requireRemoteBook(chapter.url) else null
+
+    private fun requireRemoteBook(url: String): RemoteComicBook =
+        fileSystem.remoteComics.resolve(url)
+            ?: error(context.stringResource(MR.strings.local_browser_remote_disconnected))
 
     fun getFormat(chapter: SChapter): Format {
         try {
@@ -414,6 +438,7 @@ class LocalSource(
                         entry?.let { coverManager.update(manga, reader.getInputStream(it.name)!!) }
                     }
                 }
+                is Format.Cstr -> coverManager.update(manga, CstrArchive(format.file).openCover())
                 is Format.Epub -> {
                     format.file.epubReader(context).use { epub ->
                         val entry = epub.getImagesFromPages().firstOrNull()

@@ -5,12 +5,15 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.sync.Mutex
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import tachiyomi.domain.download.service.CloudSyncStorage
 import tachiyomi.domain.download.service.DownloadPreferences
+import java.io.InputStream
+import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.minutes
 
 @Inject
@@ -48,7 +51,28 @@ internal interface CloudStorage {
         overwrite: Boolean,
         onProgress: (Int) -> Unit,
     ): Boolean
-    suspend fun downloadArchive(remoteDirectory: String, fileName: String, file: UniFile): Boolean
+
+    /** Reads an existing file and returns null only when the provider confirms it is missing. */
+    suspend fun <T : Any> withRemoteFile(
+        remoteDirectory: String,
+        fileName: String,
+        read: suspend (InputStream) -> T,
+    ): T?
+
+    suspend fun downloadArchive(remoteDirectory: String, fileName: String, file: UniFile): Boolean =
+        withRemoteFile(remoteDirectory, fileName) { input ->
+            file.openOutputStream().use { output ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val size = input.read(buffer)
+                    if (size == -1) break
+                    output.write(buffer, 0, size)
+                }
+            }
+            true
+        } ?: false
+
     suspend fun remoteFileSize(remoteDirectory: String, fileName: String): Long?
 
     /** Returns null for a missing file. A failed lookup or an unknown size throws. */

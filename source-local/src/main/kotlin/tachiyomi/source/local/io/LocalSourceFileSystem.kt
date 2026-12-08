@@ -15,6 +15,7 @@ class LocalSourceFileSystem(
     private val storageManager: StorageManager,
     private val storagePreferences: StoragePreferences,
     private val context: Context,
+    val remoteComics: RemoteComicLibrary,
 ) {
 
     fun getBrowserDirectory(): UniFile? {
@@ -23,7 +24,7 @@ class LocalSourceFileSystem(
     }
 
     fun resolveBook(url: String): UniFile? {
-        if (!LocalBook.isBook(url)) return null
+        if (!url.startsWith(LocalBook.PREFIX)) return null
         return UniFile.fromUri(context, url.removePrefix(LocalBook.PREFIX).toUri())
             ?.takeIf { it.exists() && it.canRead() }
     }

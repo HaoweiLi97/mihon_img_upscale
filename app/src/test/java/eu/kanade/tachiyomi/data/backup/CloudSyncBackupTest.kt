@@ -166,7 +166,10 @@ class CloudSyncBackupTest {
         coEvery { manga.await("/manga", 1) } returns Manga.create().copy(id = 77)
         coEvery { manga.await("/legacy", 1) } returns Manga.create().copy(id = 78)
         val chapters = mockk<GetChaptersByMangaId>()
-        coEvery { chapters.await(77) } returns listOf(Chapter.create().copy(id = 100, url = "/chapter"))
+        coEvery { chapters.await(77) } returns listOf(
+            Chapter.create().copy(id = 100, url = "/chapter"),
+            Chapter.create().copy(id = 102, url = "/cstr"),
+        )
         coEvery { chapters.await(78) } returns listOf(Chapter.create().copy(id = 101, url = "/legacy-chapter"))
         val restorer = MangaRestorer(
             restoreRepository = mockk(relaxUnitFun = true),
@@ -184,10 +187,13 @@ class CloudSyncBackupTest {
                     cloudSyncStates = listOf(
                         BackupCloudSyncState(
                             first,
-                            listOf("/chapter", "/missing"),
+                            listOf("/chapter", "/cstr", "/missing"),
                             "hash",
                             listOf("/Manga/Old", "/Manga/../Outside"),
-                            listOf(BackupCloudChapterFile("/chapter", "/Manga/Old", "Chapter.cbz", 256)),
+                            listOf(
+                                BackupCloudChapterFile("/chapter", "/Manga/Old", "Chapter.cbz", 256),
+                                BackupCloudChapterFile("/cstr", "/Manga/Old", "Old chapter.cstr", 512),
+                            ),
                         ),
                     ),
                 ),
@@ -200,13 +206,16 @@ class CloudSyncBackupTest {
             ),
             emptyList(),
         )
-        verify(exactly = 1) { preferences.markChaptersUploadedToCloud(listOf(100L), first) }
+        verify(exactly = 1) { preferences.markChaptersUploadedToCloud(listOf(100L, 102L), first) }
         verify(exactly = 1) { preferences.markChaptersUploadedToCloud(listOf(101L), second) }
         verify(exactly = 1) { preferences.markMetaInfoUploadedToCloud(77, "hash", first) }
         verify(exactly = 1) { preferences.markRemoteSyncMangaFolder(77, first, "/Manga/Old") }
         verify(exactly = 0) { preferences.markRemoteSyncMangaFolder(77, first, "/Manga/../Outside") }
         verify(exactly = 1) {
             preferences.recordCloudChapterUpload(77, 100, first, CloudChapterUpload("/Manga/Old", "Chapter.cbz", 256))
+        }
+        verify(exactly = 1) {
+            preferences.recordCloudChapterUpload(77, 102, first, CloudChapterUpload("/Manga/Old", "Old chapter.cstr", 512))
         }
     }
 }

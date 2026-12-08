@@ -50,22 +50,22 @@ class DownloadQueueViewModel(
             val download = item.download
             when (menuItem.itemId) {
                 R.id.retry_download -> viewModelScope.launch {
-                    downloadManager.startDownloadNow(download.chapter.id)
+                    downloadManager.startDownloadNow(download)
                 }
                 R.id.resume_upload -> viewModelScope.launch {
-                    downloadManager.resumeCloudUpload(download.chapter.id)
+                    downloadManager.resumeCloudUpload(download.chapter.id, download.cloudSyncTarget)
                 }
                 R.id.pause_upload -> viewModelScope.launch {
-                    downloadManager.pauseCloudUpload(download.chapter.id)
+                    downloadManager.pauseCloudUpload(download.chapter.id, download.cloudSyncTarget)
                 }
                 R.id.cancel_upload -> viewModelScope.launch {
-                    downloadManager.cancelCloudUpload(download.chapter.id)
+                    downloadManager.cancelCloudUpload(download.chapter.id, download.cloudSyncTarget)
                 }
                 R.id.move_to_top, R.id.move_to_bottom -> {
                     val toTop = menuItem.itemId == R.id.move_to_top
                     val reordered = downloads.value.groupBy { it.source }.flatMap { (source, group) ->
                         if (source != download.source) return@flatMap group
-                        val others = group.filterNot { it.chapter.id == download.chapter.id }
+                        val others = group.filterNot { it.queueKey == download.queueKey }
                         if (toTop) listOf(download) + others else others + download
                     }
                     reorder(reordered)
@@ -124,8 +124,9 @@ class DownloadQueueViewModel(
 
     fun updateRow(download: Download) {
         val list = list ?: return
+        val adapter = adapter ?: return
         for (isUpload in listOf(false, true)) {
-            val id = DownloadItem.stableId(download.chapter.id, isUpload)
+            val id = adapter.transferId(download, isUpload)
             val holder = list.findViewHolderForItemId(id) as? DownloadHolder ?: continue
             if (holder.isBoundTo(download)) {
                 holder.notifyProgress()

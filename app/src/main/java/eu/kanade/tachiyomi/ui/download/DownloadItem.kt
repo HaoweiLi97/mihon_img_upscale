@@ -58,15 +58,10 @@ class DownloadItem(
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other is DownloadItem) {
-            return download.chapter.id == other.download.chapter.id && isUpload == other.isUpload
+            return download.queueKey == other.download.queueKey && isUpload == other.isUpload
         }
         return false
     }
 
-    override fun hashCode(): Int = stableId(download.chapter.id, isUpload).hashCode()
-
-    companion object {
-        fun stableId(chapterId: Long, isUpload: Boolean): Long =
-            (chapterId shl 1) + if (isUpload) 1 else 0
-    }
+    override fun hashCode(): Int = 31 * download.queueKey.hashCode() + isUpload.hashCode()
 }

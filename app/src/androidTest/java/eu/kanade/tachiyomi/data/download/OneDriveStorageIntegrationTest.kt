@@ -302,8 +302,10 @@ class OneDriveStorageIntegrationTest {
     }
 
     @Test
-    fun existingFileIsSkippedOrDeletedBeforeUploading() = runBlocking {
+    fun existingFileIsKeptUntilTheReplacementCommits() = runBlocking {
         val requests = mutableListOf<String>()
+        var failCommit = true
+        var current = byteArrayOf(7)
         val remote = OneDriveStorage(
             "drive-a",
             api = client { request ->
@@ -312,27 +314,41 @@ class OneDriveStorageIntegrationTest {
                 when {
                     path.endsWith("/root:/Books/Chapter.cbz") ->
                         response(request, 200, """{"id":"file-id","file":{},"eTag":"expected"}""")
-                    path.endsWith("/items/file-id") && request.method == "DELETE" -> {
+                    path.endsWith("/items/file-id/createUploadSession") && request.method == "POST" -> {
                         assertEquals("expected", request.header("If-Match"))
-                        response(request, 204)
-                    }
-                    path.endsWith("/root:/Books") -> response(request, 200, """{"id":"folder-id","folder":{}}""")
-                    path.endsWith("/createUploadSession") ->
+                        assertEquals(
+                            "replace",
+                            request.jsonBody().getJSONObject("item").getString("@microsoft.graph.conflictBehavior"),
+                        )
                         response(request, 200, """{"uploadUrl":"https://upload.example/session"}""")
+                    }
+                    request.url.host == "upload.example" && path == "/session" && request.method == "DELETE" ->
+                        response(request, 204)
                     else -> error("Unexpected request: $request")
                 }
             },
             transfer = client { request ->
                 requests += request.method
-                response(request, 201)
+                if (failCommit) {
+                    response(request, 503)
+                } else {
+                    current = Buffer().also { checkNotNull(request.body).writeTo(it) }.readByteArray()
+                    response(request, 200)
+                }
             },
         ) { "token" }
         withFile(byteArrayOf(1)) { _, file ->
             assertFalse(remote.uploadFile("/Books", file, "Chapter.cbz", false) {})
             assertEquals(listOf("GET"), requests)
             requests.clear()
+            assertTrue(runCatching { remote.uploadFile("/Books", file, "Chapter.cbz", true) {} }.isFailure)
+            assertEquals(listOf("GET", "POST", "PUT", "DELETE"), requests)
+            assertArrayEquals(byteArrayOf(7), current)
+            failCommit = false
+            requests.clear()
             assertTrue(remote.uploadFile("/Books", file, "Chapter.cbz", true) {})
-            assertEquals(listOf("GET", "DELETE", "GET", "POST", "PUT"), requests)
+            assertEquals(listOf("GET", "POST", "PUT"), requests)
+            assertArrayEquals(byteArrayOf(1), current)
         }
     }
 

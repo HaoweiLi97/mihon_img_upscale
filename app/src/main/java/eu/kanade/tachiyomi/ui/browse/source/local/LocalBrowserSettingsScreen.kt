@@ -16,6 +16,7 @@ import mihon.app.di.appGraph
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
+import tachiyomi.source.local.io.RemoteComicProtocol
 
 class LocalBrowserSettingsScreen : Screen() {
     @Composable
@@ -24,11 +25,17 @@ class LocalBrowserSettingsScreen : Screen() {
         val navigator = LocalNavigator.currentOrThrow
         val preferences = remember { context.appGraph.storagePreferences }
         val location by preferences.localComicDirectory.collectAsState()
+        val webDav by preferences.localComicWebDav.collectAsState()
+        val smb by preferences.localComicSmb.collectAsState()
+        val library = remember { context.appGraph.remoteComicLibrary }
         val picker = SettingsDataScreen.storageLocationPicker(preferences.localComicDirectory)
         PreferenceScaffold(
             titleRes = MR.strings.local_browser_settings,
             onBackPressed = navigator::pop,
         ) {
+            val connections = remember(webDav, smb) {
+                RemoteComicProtocol.entries.associateWith(library::connection)
+            }
             listOf(
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.local_browser_directory),
@@ -49,6 +56,21 @@ class LocalBrowserSettingsScreen : Screen() {
                     title = stringResource(MR.strings.local_browser_use_default),
                     onClick = { preferences.localComicDirectory.set("") },
                 ),
+            ) + RemoteComicProtocol.entries.map { protocol ->
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(
+                        if (protocol == RemoteComicProtocol.WebDav) {
+                            MR.strings.local_browser_webdav_connection
+                        } else {
+                            MR.strings.local_browser_smb_connection
+                        },
+                    ),
+                    subtitle = connections[protocol]?.address ?: stringResource(
+                        MR.strings.local_browser_add_connection,
+                    ),
+                    onClick = { navigator.push(RemoteComicConnectionScreen(protocol)) },
+                )
+            } + listOf(
                 Preference.PreferenceItem.SwitchPreference(
                     preference = preferences.localBrowserThumbnails,
                     title = stringResource(MR.strings.local_browser_thumbnails),

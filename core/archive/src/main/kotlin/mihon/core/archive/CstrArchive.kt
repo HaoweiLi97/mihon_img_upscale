@@ -1,4 +1,4 @@
-package eu.kanade.tachiyomi.data.download
+package mihon.core.archive
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -43,28 +43,34 @@ private val MAGIC = byteArrayOf(0x43, 0x53, 0x54, 0x52)
 
 private data class CstrPage(val width: Int, val height: Int, val firstChunk: Int, val chunkCount: Int)
 private data class CstrChunk(val height: Int, val codec: CstrCodec, val offset: Long, val size: Int)
-private data class CstrThumbnail(val width: Int, val height: Int, val offset: Long, val size: Int)
+private data class CstrPreview(val width: Int, val height: Int, val offset: Long, val size: Int)
 private data class EncodedPreview(val width: Int, val height: Int, val bytes: ByteArray)
 
 internal fun fitsCstrImage(width: Int, height: Int): Boolean =
     width in 1..WEBP_MAX_DIMENSION && height in 1..WEBP_MAX_DIMENSION && width.toLong() * height <= MAX_CHUNK_PIXELS
 
-internal suspend fun writeCstrArchive(
+suspend fun writeCstrArchive(
     cacheDir: File,
     destination: UniFile,
     images: List<UniFile>,
     metadataObject: JSONObject,
     comicInfo: UniFile?,
 ) {
-    val pageTablesSize = images.size.toLong() * (PAGE_SIZE + THUMBNAIL_RECORD_SIZE)
-    requireCstr(images.isNotEmpty() && pageTablesSize + images.size.toLong() * CHUNK_SIZE <= MAX_INDEX_SIZE)
+    requireCstr(images.isNotEmpty())
+    val stillImages = images.filterNot {
+        coroutineContext.ensureActive()
+        it.isMultiFrameWebp()
+    }
+    if (stillImages.isEmpty()) throw IOException("CSTR has no pages after skipping animated WebP images")
+    val pageTablesSize = stillImages.size.toLong() * (PAGE_SIZE + THUMBNAIL_RECORD_SIZE)
+    requireCstr(pageTablesSize + stillImages.size.toLong() * CHUNK_SIZE <= MAX_INDEX_SIZE)
     val metadata = metadataObject.apply {
         comicInfo?.openInputStream()?.bufferedReader()?.use { put("comicInfo", it.readText()) }
     }.toString().toByteArray(Charsets.UTF_8)
     if (metadata.size > MAX_METADATA_SIZE) throw IOException("CSTR metadata exceeds 256 KiB")
     val pages = mutableListOf<CstrPage>()
     val chunks = mutableListOf<CstrChunk>()
-    val thumbnails = mutableListOf<CstrThumbnail>()
+    val thumbnails = mutableListOf<CstrPreview>()
     var cover: EncodedPreview? = null
     var offset = 0L
     var thumbnailOffset = 0L
@@ -74,14 +80,15 @@ internal suspend fun writeCstrArchive(
         val previews = File.createTempFile("cstr-thumbnails-", ".tmp", cacheDir).also { thumbnailFile = it }
         payload.outputStream().buffered().use { output ->
             previews.outputStream().buffered().use { previewOutput ->
-                for (image in images) {
+                for (image in stillImages) {
                     coroutineContext.ensureActive()
                     val firstChunk = chunks.size
                     val (width, height) = encodeCstrImage(
                         image,
                         writeCover = if (pages.isEmpty()) ({ cover = it }) else null,
                         writeThumbnail = { thumbnail ->
-                            thumbnails += CstrThumbnail(thumbnail.width, thumbnail.height, thumbnailOffset, thumbnail.bytes.size)
+                            thumbnails +=
+                                CstrPreview(thumbnail.width, thumbnail.height, thumbnailOffset, thumbnail.bytes.size)
                             previewOutput.write(thumbnail.bytes)
                             thumbnailOffset += thumbnail.bytes.size
                         },
@@ -264,8 +271,10 @@ private fun encodeCover(width: Int, height: Int, decoder: BitmapRegionDecoder?, 
                 if (resized !== source) resized.recycle()
             }
             if (bytes.size <= 128 * 1024) return EncodedPreview(targetWidth, targetHeight, bytes)
-            val shrink = minOf((targetWidth * 3 / 4).coerceAtLeast(1).toDouble() / width,
-                (targetHeight * 3 / 4).coerceAtLeast(1).toDouble() / height)
+            val shrink = minOf(
+                (targetWidth * 3 / 4).coerceAtLeast(1).toDouble() / width,
+                (targetHeight * 3 / 4).coerceAtLeast(1).toDouble() / height,
+            )
             targetWidth = (width * shrink).toInt().coerceAtLeast(1)
             targetHeight = (height * shrink).toInt().coerceAtLeast(1)
         }
@@ -322,11 +331,14 @@ private fun Bitmap.encodeWebp(quality: Int): ByteArray {
     }.toByteArray()
 }
 
-internal class CstrArchive(private val file: UniFile) {
+class CstrArchive(private val file: UniFile) {
     private val pages: List<CstrPage>
     private val chunks: List<CstrChunk>
+    private val metadataOffset: Long
+    private val metadataSize: Int
     private val payloadStart: Long
-    private val thumbnails: List<CstrThumbnail>
+    private val cover: CstrPreview?
+    private val thumbnails: List<CstrPreview>
 
     val pageCount: Int get() = pages.size
 
@@ -347,22 +359,26 @@ internal class CstrArchive(private val file: UniFile) {
             val metaSize = header.int.toLong() and 0xFFFFFFFFL
             val pageIndexSize = PAGE_SIZE + if (hasThumbnails) THUMBNAIL_RECORD_SIZE else 0
             requireCstr(
-                pageCount > 0 && chunkCount >= pageCount && indexOffset == (HEADER_SIZE + if (hasCover) COVER_DESCRIPTOR_SIZE else 0).toLong() &&
+                pageCount > 0 && chunkCount >= pageCount &&
+                    indexOffset == (HEADER_SIZE + if (hasCover) COVER_DESCRIPTOR_SIZE else 0).toLong() &&
                     indexSize in 1..MAX_INDEX_SIZE &&
                     indexSize.toLong() == pageCount.toLong() * pageIndexSize + chunkCount.toLong() * CHUNK_SIZE,
             )
-            val metadataEnd = indexOffset + indexSize + metaSize
-            val coverSize = if (hasCover) {
+            metadataOffset = indexOffset + indexSize
+            metadataSize = metaSize.takeIf { it in 1L..MAX_METADATA_SIZE.toLong() }?.toInt() ?: 0
+            val metadataEnd = metadataOffset + metaSize
+            cover = if (hasCover) {
                 val descriptor = input.readBuffer(COVER_DESCRIPTOR_SIZE)
                 requireCstr(descriptor.long == metadataEnd)
-                descriptor.int.also { size ->
-                    requireCstr(size in 1..2 * 1024 * 1024)
-                    requireCstr(descriptor.short.toInt() in 1..2560 && descriptor.short.toInt() in 1..2560)
-                }
+                val size = descriptor.int
+                val width = descriptor.short.toInt()
+                val height = descriptor.short.toInt()
+                requireCstr(size in 1..2 * 1024 * 1024 && width in 1..2560 && height in 1..2560)
+                CstrPreview(width, height, metadataEnd, size)
             } else {
-                0
+                null
             }
-            payloadStart = metadataEnd + coverSize
+            payloadStart = metadataEnd + (cover?.size ?: 0)
             requireCstr(payloadStart < fileSize)
             val index = input.readBuffer(indexSize)
             var nextChunk = 0
@@ -412,14 +428,20 @@ internal class CstrArchive(private val file: UniFile) {
         return if (page.chunkCount > 1) "png" else chunks[page.firstChunk].codec.extension
     }
 
+    fun readMetadata(): JSONObject? =
+        if (metadataSize > 0) JSONObject(readImageBytes(metadataOffset, metadataSize).decodeToString()) else null
+
+    /** Returns the embedded cover, or an image from the first page of older archives. */
+    fun openCover(): InputStream {
+        val bytes = cover?.let(::readWebpPreview) ?: thumbnails.firstOrNull()?.let(::readWebpPreview)
+        if (bytes != null) return bytes.inputStream()
+
+        val first = chunks.first()
+        return readImageBytes(payloadStart + first.offset, first.size).inputStream()
+    }
+
     fun readPreview(index: Int): Bitmap? {
-        val bytes = thumbnails.getOrNull(index)?.let { thumbnail ->
-            readImageBytes(thumbnail.offset, thumbnail.size).takeIf {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(it, 0, it.size, bounds)
-                bounds.outMimeType == "image/webp" && bounds.outWidth == thumbnail.width && bounds.outHeight == thumbnail.height
-            }
-        }
+        val bytes = thumbnails.getOrNull(index)?.let(::readWebpPreview)
         if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return it }
 
         val page = pages[index]
@@ -430,6 +452,15 @@ internal class CstrArchive(private val file: UniFile) {
             inSampleSize = Integer.highestOneBit(ratio).coerceAtLeast(1)
         }
         return BitmapFactory.decodeByteArray(firstChunk, 0, firstChunk.size, options)
+    }
+
+    private fun readWebpPreview(preview: CstrPreview): ByteArray? {
+        val bytes = readImageBytes(preview.offset, preview.size)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return bytes.takeIf {
+            bounds.outMimeType == "image/webp" && bounds.outWidth == preview.width && bounds.outHeight == preview.height
+        }
     }
 
     private fun readImageBytes(offset: Long, size: Int): ByteArray =
@@ -463,7 +494,8 @@ internal class CstrArchive(private val file: UniFile) {
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
                 val strip = if (options.outWidth > 0) {
                     requireCstr(options.outWidth == page.width && options.outHeight == chunk.height)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw IOException("Unable to decode CSTR chunk")
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: throw IOException("Unable to decode CSTR chunk")
                 } else {
                     bytes.inputStream().use {
                         ImageDecoder.open(it).use { decoder ->
@@ -481,7 +513,14 @@ internal class CstrArchive(private val file: UniFile) {
                 y += chunk.height
             }
             return ByteArrayOutputStream().apply {
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, this)) throw IOException("Unable to read CSTR page")
+                if (!bitmap.compress(
+                        Bitmap.CompressFormat.PNG,
+                        100,
+                        this,
+                    )
+                ) {
+                    throw IOException("Unable to read CSTR page")
+                }
             }.toByteArray().inputStream()
         } finally {
             bitmap.recycle()
@@ -489,7 +528,7 @@ internal class CstrArchive(private val file: UniFile) {
     }
 }
 
-private fun readThumbnailTable(index: ByteBuffer, pageCount: Int, start: Long, size: Long): List<CstrThumbnail> {
+private fun readThumbnailTable(index: ByteBuffer, pageCount: Int, start: Long, size: Long): List<CstrPreview> {
     var nextOffset = 0L
     val thumbnails = List(pageCount) {
         val width = index.short.toInt() and 0xFFFF
@@ -501,7 +540,7 @@ private fun readThumbnailTable(index: ByteBuffer, pageCount: Int, start: Long, s
                 length in 1..MAX_THUMBNAIL_SIZE && offset == nextOffset && length <= size - nextOffset,
         )
         nextOffset += length
-        CstrThumbnail(width, height, start + offset, length)
+        CstrPreview(width, height, start + offset, length)
     }
     requireCstr(nextOffset == size)
     return thumbnails

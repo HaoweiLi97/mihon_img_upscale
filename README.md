@@ -34,6 +34,10 @@ Release maintainers: [signing configuration and key backup](docs/release-signing
 
 Select OneDrive or WebDAV in **Settings → Remote sync → Cloud storage**, then connect and select a destination. Each service remembers its own destination. To connect OneDrive, sign in with Microsoft and grant access in your browser. See the [OneDrive setup guide](docs/onedrive-sync.md).
 
+- Cloud sync stores chapter files. Choose library categories to download and upload their chapters automatically, or start a manual sync from a manga or chapter. Ordinary downloads outside the selected categories stay on the device.
+- On a new device, restore your Mihon backup to bring across your library, categories, and reading progress. Install the corresponding source extensions and connect to the same cloud account and destination for the chapter files.
+- New cloud folders are identified by source and manga and stay in place when you change local categories. The app keeps legacy folders with ambiguous ownership. Review those folders in cloud storage before removing them.
+
 ## Image enhancement
 
 Enable **Image enhancement** in the reader settings, then select a processing backend, model, and scale. Separate options control the input processing resolution, the resolution above which enhancement is skipped, and the preload range.
