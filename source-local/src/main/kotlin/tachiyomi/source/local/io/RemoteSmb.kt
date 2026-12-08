@@ -20,7 +20,9 @@ import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 
 internal class RemoteSmb {
-    private val client by lazy {
+    private val client by lazy { createClient(socketTimeoutSeconds = 25) }
+
+    private fun createClient(socketTimeoutSeconds: Long): SMBClient =
         SMBClient(
             SmbConfig.builder()
                 .withDialects(
@@ -34,10 +36,9 @@ internal class RemoteSmb {
                 .withAuthenticators(NtlmAuthenticator.Factory())
                 .withEncryptData(true)
                 .withTimeout(20, TimeUnit.SECONDS)
-                .withSoTimeout(25, TimeUnit.SECONDS)
+                .withSoTimeout(socketTimeoutSeconds, TimeUnit.SECONDS)
                 .build(),
         )
-    }
 
     fun list(connection: RemoteComicConnection, path: List<String>): List<RemoteComicEntry> =
         SmbResources().use {
@@ -60,7 +61,7 @@ internal class RemoteSmb {
         }
 
     fun openArchive(connection: RemoteComicConnection, path: List<String>): RemoteArchiveSource =
-        openFile(connection, path) { file, resources ->
+        openFile(connection, path, longLived = true) { file, resources ->
             val fileSize = file.length
             if (fileSize < 0L) throw IOException("Invalid SMB archive size")
 
@@ -100,11 +101,14 @@ internal class RemoteSmb {
     private inline fun <T> openFile(
         connection: RemoteComicConnection,
         path: List<String>,
+        longLived: Boolean = false,
         wrap: (File, SmbResources) -> T,
     ): T {
         val resources = SmbResources()
         try {
-            val share = resources.share(connection)
+            // The receive loop must stay connected while the reader is idle between requests.
+            val smbClient = if (longLived) resources.own(createClient(socketTimeoutSeconds = 0)) else client
+            val share = resources.share(connection, smbClient)
             val file = resources.own(
                 share.openFile(
                     connection.sharePath(path),
@@ -130,8 +134,8 @@ internal class RemoteSmb {
 
         fun <T : AutoCloseable> own(resource: T): T = resource.also(opened::add)
 
-        fun share(settings: RemoteComicConnection): DiskShare {
-            val connection = own(client.connect(settings.endpoint.host, settings.endpoint.port))
+        fun share(settings: RemoteComicConnection, smbClient: SMBClient = client): DiskShare {
+            val connection = own(smbClient.connect(settings.endpoint.host, settings.endpoint.port))
             val authentication = if (settings.username.isEmpty() && settings.password.isEmpty()) {
                 AuthenticationContext.guest()
             } else {
