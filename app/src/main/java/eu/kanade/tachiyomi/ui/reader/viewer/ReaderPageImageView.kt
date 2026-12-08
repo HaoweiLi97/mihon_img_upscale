@@ -439,8 +439,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
     open fun onScaleChanged(newScale: Float) {
         onScaleChanged?.invoke(newScale)
 
-        if (processedSwapAnimator?.isRunning == true) {
-            completeProcessedSwapTransition(notifyLoaded = true)
+        val animator = processedSwapAnimator
+        if (animator?.isRunning == true) {
+            // SSIV reports scale changes from onDraw while the parent is traversing its children.
+            post {
+                if (processedSwapAnimator === animator && animator.isRunning) {
+                    completeProcessedSwapTransition(notifyLoaded = true)
+                }
+            }
         }
 
         // If zooming, dismiss the static overlay immediately to show the zoomable image
@@ -506,11 +512,11 @@ open class ReaderPageImageView @JvmOverloads constructor(
         val swapView = processedSwapView
         val outgoingView = outgoingProcessedView
         if (swapView != null) {
+            currentLoadedUri = null
             if (pageView === swapView) {
                 pageView = outgoingView
             }
-            swapView.recycle()
-            removeView(swapView)
+            removeSubsamplingPageView(swapView)
         }
         outgoingView?.alpha = 1f
         outgoingView?.clipBounds = null
@@ -533,8 +539,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
         outgoingProcessedView?.let { outgoingView ->
             if (outgoingView !== swapView) {
-                outgoingView.recycle()
-                removeView(outgoingView)
+                removeSubsamplingPageView(outgoingView)
             }
         }
         processedSwapView = null
@@ -543,6 +548,13 @@ open class ReaderPageImageView @JvmOverloads constructor(
         if (notifyLoaded) {
             onImageLoaded()
         }
+    }
+
+    private fun removeSubsamplingPageView(view: SubsamplingScaleImageView) {
+        view.setOnStateChangedListener(null)
+        view.setOnImageEventListener(null)
+        removeView(view)
+        view.recycle()
     }
 
     private fun displayedImageRect(view: SubsamplingScaleImageView): RectF? {
@@ -582,13 +594,13 @@ open class ReaderPageImageView @JvmOverloads constructor(
         targetConfig: Config?,
         setImageBlock: SubsamplingScaleImageView.() -> Unit,
     ) {
-        clearProcessedSwapView()
-
         val targetScale = activeView.scale
         val targetCenter = activeView.center?.let { PointF(it.x, it.y) }
         val targetMinScale = activeView.minScale
         val targetWidth = activeView.sWidth
         val targetHeight = activeView.sHeight
+        val revealStart = processedTransitionStartFraction.coerceIn(0f, 1f)
+        val revealEnd = processedTransitionEndFraction.coerceIn(revealStart, 1f)
         outgoingProcessedView = activeView
         val swapView = createSubsamplingPageView().apply {
             alpha = 0f
@@ -624,42 +636,19 @@ open class ReaderPageImageView @JvmOverloads constructor(
                             landscapeZoom(true)
                         }
 
-                        bringToFront()
-                        bringEnhancementStatusToFront()
-                        pageView = this@apply
-                        val revealStart = processedTransitionStartFraction.coerceIn(0f, 1f)
-                        val revealEnd = processedTransitionEndFraction.coerceIn(revealStart, 1f)
-                        val imageRect = displayedImageRect(this@apply)
-                        val contentLeft = imageRect?.left ?: 0f
-                        val contentWidth = imageRect?.width() ?: width.toFloat()
-                        val viewWidth = width.coerceAtLeast(1)
-                        val clipLeft = (contentLeft + contentWidth * revealStart)
-                            .roundToInt()
-                            .coerceIn(0, viewWidth - 1)
-                        val clipRight = (contentLeft + contentWidth * revealEnd)
-                            .roundToInt()
-                            .coerceIn(clipLeft + 1, viewWidth)
-                        clipBounds = Rect(clipLeft, 0, clipRight, height)
-                        alpha = 0f
-
-                        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-                            duration = PROCESSED_SWAP_DURATION_MS
-                            interpolator = FastOutSlowInInterpolator()
-                            addUpdateListener { animator ->
-                                alpha = animator.animatedValue as Float
-                            }
-                            doOnEnd {
-                                if (processedSwapAnimator === this) {
-                                    processedSwapAnimator = null
-                                    completeProcessedSwapTransition(notifyLoaded = true)
-                                }
+                        // onReady can run during onDraw. Reorder children after drawing returns.
+                        val readyView = this@apply
+                        this@ReaderPageImageView.post {
+                            if (processedSwapView === readyView && readyView.isAttachedToWindow &&
+                                processedSwapAnimator == null
+                            ) {
+                                startProcessedSwapTransition(readyView, revealStart, revealEnd)
                             }
                         }
-                        processedSwapAnimator = animator
-                        animator.start()
                     }
 
                     override fun onImageLoadError(e: Exception) {
+                        if (processedSwapView !== this@apply) return
                         clearProcessedSwapView()
                         this@ReaderPageImageView.onImageLoadError(e)
                     }
@@ -669,6 +658,37 @@ open class ReaderPageImageView @JvmOverloads constructor(
         processedSwapView = swapView
         addView(swapView, 0, LayoutParams(MATCH_PARENT, MATCH_PARENT))
         swapView.setImageBlock()
+    }
+
+    private fun startProcessedSwapTransition(swapView: SubsamplingScaleImageView, revealStart: Float, revealEnd: Float) {
+        swapView.bringToFront()
+        bringEnhancementStatusToFront()
+        pageView = swapView
+        val imageRect = displayedImageRect(swapView)
+        val contentLeft = imageRect?.left ?: 0f
+        val contentWidth = imageRect?.width() ?: swapView.width.toFloat()
+        val viewWidth = swapView.width.coerceAtLeast(1)
+        val clipLeft = (contentLeft + contentWidth * revealStart)
+            .roundToInt()
+            .coerceIn(0, viewWidth - 1)
+        val clipRight = (contentLeft + contentWidth * revealEnd)
+            .roundToInt()
+            .coerceIn(clipLeft + 1, viewWidth)
+        swapView.clipBounds = Rect(clipLeft, 0, clipRight, swapView.height)
+
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = PROCESSED_SWAP_DURATION_MS
+            interpolator = FastOutSlowInInterpolator()
+            addUpdateListener { swapView.alpha = it.animatedValue as Float }
+            doOnEnd {
+                if (processedSwapAnimator === this) {
+                    processedSwapAnimator = null
+                    completeProcessedSwapTransition(notifyLoaded = true)
+                }
+            }
+        }
+        processedSwapAnimator = animator
+        animator.start()
     }
 
     protected fun setProcessedSource(
@@ -690,6 +710,14 @@ open class ReaderPageImageView @JvmOverloads constructor(
         currentCachedFile = file
         updateStatus(context.stringResource(MR.strings.reader_status_processed))
 
+        processedSwapView?.let { pendingView ->
+            if (pageView === pendingView) {
+                // Keep the enhancement already revealed on this spread as the next outgoing image.
+                completeProcessedSwapTransition(notifyLoaded = false)
+            } else {
+                clearProcessedSwapView()
+            }
+        }
         val activeView = pageView as? SubsamplingScaleImageView
         if (isWebtoon && pageView is WebtoonStripImageView) {
             // Keep Webtoon's bounded strip renderer for enhanced pages as well. A single
@@ -910,7 +938,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
             ImageEnhancer.cancelRequestsGreaterThan(context.applicationContext, mId, cId, pIdx + preloadSize)
         }
 
-        with(pageView as? SubsamplingScaleImageView) {
+        val readySwapView = processedSwapView?.takeIf { it.isReady }
+        with(readySwapView ?: pageView as? SubsamplingScaleImageView) {
             if (this == null) return
             if (isReady) {
                 landscapeZoom(forward)
@@ -933,27 +962,35 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     private fun SubsamplingScaleImageView.landscapeZoom(forward: Boolean) {
+        val zoomConfig = config ?: return
         if (
-            config != null &&
-            config!!.landscapeZoom &&
-            config!!.minimumScaleType == SCALE_TYPE_CENTER_INSIDE &&
-            sWidth > sHeight &&
-            scale == minScale
+            !zoomConfig.landscapeZoom ||
+            zoomConfig.minimumScaleType != SCALE_TYPE_CENTER_INSIDE ||
+            sWidth <= sHeight ||
+            scale != minScale
         ) {
-            handler?.postDelayed(500) {
-                val point = when (config!!.zoomStartPosition) {
-                    ZoomStartPosition.LEFT -> if (forward) PointF(0F, 0F) else PointF(sWidth.toFloat(), 0F)
-                    ZoomStartPosition.RIGHT -> if (forward) PointF(sWidth.toFloat(), 0F) else PointF(0F, 0F)
-                    ZoomStartPosition.CENTER -> center
-                }
+            return
+        }
 
-                val targetScale = height.toFloat() / sHeight.toFloat()
-                animateScaleAndCenter(targetScale, point)!!
-                    .withDuration(500)
-                    .withEasing(EASE_IN_OUT_QUAD)
-                    .withInterruptible(true)
-                    .start()
+        val revision = imageRevision
+        handler?.postDelayed(500) {
+            if (revision != imageRevision || !isAttachedToWindow || !isReady ||
+                (pageView !== this && processedSwapView !== this)
+            ) {
+                return@postDelayed
             }
+            val point = when (zoomConfig.zoomStartPosition) {
+                ZoomStartPosition.LEFT -> if (forward) PointF(0F, 0F) else PointF(sWidth.toFloat(), 0F)
+                ZoomStartPosition.RIGHT -> if (forward) PointF(sWidth.toFloat(), 0F) else PointF(0F, 0F)
+                ZoomStartPosition.CENTER -> center ?: return@postDelayed
+            }
+
+            val targetScale = height.toFloat() / sHeight.toFloat()
+            val animation = animateScaleAndCenter(targetScale, point) ?: return@postDelayed
+            animation.withDuration(500)
+                .withEasing(EASE_IN_OUT_QUAD)
+                .withInterruptible(true)
+                .start()
         }
     }
 
@@ -1081,8 +1118,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
 
     private fun prepareNonAnimatedImageView() {
-        if (pageView is SubsamplingScaleImageView) return
         clearProcessedSwapView()
+        if (pageView is SubsamplingScaleImageView) return
         removeView(pageView)
 
         pageView = createSubsamplingPageView()
@@ -1388,6 +1425,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     private fun prepareStripImageView() {
         if (pageView is WebtoonStripImageView) return
+        clearProcessedSwapView()
         removeView(pageView)
 
         pageView = WebtoonStripImageView(context)
