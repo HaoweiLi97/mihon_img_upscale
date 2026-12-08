@@ -47,11 +47,11 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
         .addInterceptor { chain ->
             val request = chain.request()
             var response = chain.proceed(request)
-            for (backoff in RANGE_RETRY_BACKOFF_MS) {
+            for (attempt in 1..RANGE_MAX_RETRIES) {
                 if (response.code !in RETRYABLE_RANGE_CODES || chain.call().isCanceled()) break
                 response.close()
                 try {
-                    Thread.sleep(backoff)
+                    Thread.sleep(RANGE_RETRY_INTERVAL_MS)
                 } catch (error: InterruptedException) {
                     Thread.currentThread().interrupt()
                     throw InterruptedIOException("WebDAV byte range retry interrupted").apply { initCause(error) }
@@ -270,7 +270,8 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
         getElementsByTagNameNS(DAV, name).item(0)?.textContent?.trim()
 
     companion object {
-        private val RANGE_RETRY_BACKOFF_MS = longArrayOf(200, 500)
+        private const val RANGE_MAX_RETRIES = 5
+        private const val RANGE_RETRY_INTERVAL_MS = 2_000L
         private val RETRYABLE_RANGE_CODES = setOf(500, 502, 503, 504)
         private const val DAV = "DAV:"
         private const val MAX_LIST_BYTES = 8 * 1024 * 1024

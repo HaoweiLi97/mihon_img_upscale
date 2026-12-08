@@ -12,6 +12,7 @@ import okhttp3.tls.HeldCertificate
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.io.IOException
@@ -183,14 +184,16 @@ class RemoteWebDavTest {
     }
 
     @Test
-    fun `persistent range failures stop after two retries`() = runBlocking {
+    fun `persistent range failures stop after five retries`() = runBlocking {
         httpServer().use { dav ->
-            repeat(3) { dav.enqueue(MockResponse.Builder().code(500).build()) }
+            repeat(6) { dav.enqueue(MockResponse.Builder().code(500).build()) }
+            val started = System.nanoTime()
             val error = assertThrows<IOException> {
                 reader.openArchive(connection(dav.url("/dav/")), listOf("archive.cstr")).close()
             }
             assertEquals("WebDAV server did not return a byte range (HTTP 500)", error.message)
-            assertEquals(3, dav.requestCount)
+            assertEquals(6, dav.requestCount)
+            assertTrue(System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(10))
         }
     }
 
