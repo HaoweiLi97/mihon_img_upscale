@@ -115,12 +115,14 @@ class WebtoonPageHolder(
         frame.addOnAttachStateChangeListener(
             object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(view: View) {
-                    viewer.recycler.post { updateCstrStripViewport() }
+                    if (cstrStripLayout != null) viewer.recycler.post { updateCstrStripViewport() }
                 }
 
                 override fun onViewDetachedFromWindow(view: View) {
-                    scope.launch {
-                        if (!frame.isAttachedToWindow) releaseCstrStrips()
+                    if (cstrStripLayout != null) {
+                        scope.launch {
+                            if (!frame.isAttachedToWindow) releaseCstrStrips()
+                        }
                     }
                 }
             },
@@ -154,7 +156,7 @@ class WebtoonPageHolder(
     fun notifyPageSelected(selectionSequence: Int) {
         if (lastSelectionSequence == selectionSequence) return
         pendingSelectionSequence = selectionSequence
-        val imageFrames = segmentFrames + mountedCstrStrips.values.mapNotNull { it.image }
+        val imageFrames = if (cstrStripLayout == null) segmentFrames else mountedCstrStrips.values.mapNotNull { it.image }
         if (imageFrames.isEmpty()) return
 
         lastSelectionSequence = selectionSequence
@@ -437,8 +439,9 @@ class WebtoonPageHolder(
     }
 
     private fun clearCstrDisplay() {
+        val layout = cstrStripLayout ?: return
         releaseCstrStrips()
-        cstrStripLayout?.let(pageContainer::removeView)
+        pageContainer.removeView(layout)
         cstrStripLayout = null
     }
 
