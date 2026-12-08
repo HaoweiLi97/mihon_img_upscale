@@ -757,7 +757,8 @@ class WebDavDownloadIntegrationTest {
         val oldDirectory = ownedCloudMangaDirectory("/target", manga.source, manga.url)
         val firstArchive = root.walkTopDown().single { it.name == "Chapter 1.cstr" }
         val legacyBytes = firstArchive.readBytes()
-        server.files["$oldDirectory/${firstArchive.name.replace(" ", "%20")}"] = legacyBytes
+        val legacyPath = URI(null, null, "$oldDirectory/${firstArchive.name}", null).rawPath
+        server.files[legacyPath] = legacyBytes
         val secondArchive = root.walkTopDown().single { it.name == "Chapter 2.cstr" }
         DownloadStore(context, sourceManager, graph.json, GetManga(mangaRepo), GetChapter(chapterRepo)).saveUpload(
             CloudUploadRecord(
@@ -781,7 +782,10 @@ class WebDavDownloadIntegrationTest {
         assertTrue(uploadedPath.startsWith("/target/My shelf/DAV fixture ("))
 
         assertTrue(firstArchive.delete())
-        assertEquals(1, downloader.queueChaptersForCloudSync(manga, listOf(first), autoStart = false).skipped)
+        assertEquals(
+            CloudSyncQueueResult(skipped = 1),
+            downloader.queueChaptersForCloudSync(manga, listOf(first), autoStart = false),
+        )
         val restored = checkNotNull(downloader.openSyncedChapterArchive(manga, first, source))
         assertArrayEquals(legacyBytes, restored.openInputStream().use { it.readBytes() })
         assertTrue(restored.delete())
