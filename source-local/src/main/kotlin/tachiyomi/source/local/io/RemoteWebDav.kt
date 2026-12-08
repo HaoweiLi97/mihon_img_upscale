@@ -17,12 +17,27 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 
-internal class RemoteWebDav {
+internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.Builder()) {
     // DAV logins are independent of extension cookies and HTTP header logging.
-    private val client = OkHttpClient.Builder()
+    private val client = clientBuilder
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .followSslRedirects(false)
+        .build()
+
+    private val fileClient = client.newBuilder()
+        .followSslRedirects(true)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val response = chain.proceed(request)
+            if (request.url.isHttps && response.isRedirect &&
+                response.header("Location")?.let(request.url::resolve)?.isHttps == false
+            ) {
+                response.close()
+                throw IOException("WebDAV file redirect from HTTPS to HTTP was blocked")
+            }
+            response
+        }
         .build()
 
     suspend fun list(connection: RemoteComicConnection, path: List<String>): List<RemoteComicEntry> {
@@ -39,10 +54,10 @@ internal class RemoteWebDav {
     }
 
     fun open(connection: RemoteComicConnection, path: List<String>): InputStream =
-        openResponse(client.newCall(request(connection, path).get().build()).execute())
+        openResponse(fileClient.newCall(request(connection, path).get().build()).execute())
 
     suspend fun download(connection: RemoteComicConnection, path: List<String>): InputStream =
-        openResponse(client.newCall(request(connection, path).get().build()).await())
+        openResponse(fileClient.newCall(request(connection, path).get().build()).await())
 
     private fun openResponse(response: Response): InputStream {
         if (response.code != 200) {
