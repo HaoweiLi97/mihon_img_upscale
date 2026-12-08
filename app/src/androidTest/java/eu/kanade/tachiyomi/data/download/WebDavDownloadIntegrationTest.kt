@@ -1497,6 +1497,33 @@ class WebDavDownloadIntegrationTest {
     }
 
     @Test
+    fun syncedCstrRetriesOnlyThePageWithTransient503() = runBlocking {
+        downloads.saveCloudSyncWebDavConnection(server.url, "user", "pass")
+        downloads.cloudSyncDestination().set("/target")
+        downloads.remoteSyncCategories().set(setOf("8"))
+        downloads.chapterArchiveFormat().set(ChapterArchiveFormat.CSTR)
+        val target = checkNotNull(downloads.cloudSyncTargetId())
+        val chapter = chapters.first()
+        source.pagesPerChapter = 2
+        val failedPageRequests = AtomicInteger()
+        server.imageFailure = { path ->
+            if (path.endsWith("/0") && failedPageRequests.incrementAndGet() <= 2) 503 else null
+        }
+
+        val (_, downloader, sync) = createDownloader()
+        await { sync.canTransfer(manga.id, target) }
+        downloader.queueChaptersForCloudSync(manga, listOf(chapter), autoStart = false, automaticTarget = target)
+        assertTrue(downloader.start())
+        await { downloader.queueState.value.isEmpty() && !downloader.isRunning }
+        assertEquals(3, failedPageRequests.get())
+        assertEquals(4, server.images.get())
+        val archive = root.walkTopDown().single { it.extension == "cstr" }
+        assertEquals(2, CstrArchive(checkNotNull(UniFile.fromFile(archive))).pageCount)
+        awaitCloudUploads(downloader) { downloads.isChapterUploadedToCloud(chapter.id, target) }
+        assertArrayEquals(archive.readBytes(), server.files.values.single())
+    }
+
+    @Test
     fun failedRemoteDownloadStaysFailedUntilExplicitRetry() = runBlocking {
         downloads.cloudSyncUrl().set(server.url)
         downloads.cloudSyncUsername().set("user")
@@ -1515,7 +1542,7 @@ class WebDavDownloadIntegrationTest {
             !fixture.downloader.isRunning &&
                 fixture.downloader.queueState.value.singleOrNull()?.status == Download.State.ERROR
         }
-        assertEquals(1, server.images.get())
+        assertEquals(6, server.images.get())
         assertFalse(fixture.downloader.start())
         fixture.scope.coroutineContext.job.cancelAndJoin()
 
@@ -1526,11 +1553,11 @@ class WebDavDownloadIntegrationTest {
         }
         fixture.downloader.queueChaptersForCloudSync(manga, listOf(chapter), false, target)
         assertFalse(fixture.downloader.start())
-        assertEquals(1, server.images.get())
+        assertEquals(6, server.images.get())
         server.rejectImages = false
         assertTrue(fixture.downloader.start(retryFailed = true))
         awaitCloudUploads(fixture.downloader) { downloads.isChapterUploadedToCloud(chapter.id, target) }
-        assertEquals(2, server.images.get())
+        assertEquals(7, server.images.get())
     }
 
     @Test
@@ -2474,6 +2501,7 @@ private class DavTestServer : AutoCloseable {
     @Volatile var disconnectNextPut = false
 
     @Volatile var rejectImages = false
+    @Volatile var imageFailure: ((String) -> Int?)? = null
 
     @Volatile var fileListingFailure: Int? = null
 
@@ -2524,6 +2552,10 @@ private class DavTestServer : AutoCloseable {
             }
             if (rejectImages) {
                 respond(socket, 503)
+                return
+            }
+            imageFailure?.invoke(path)?.let { code ->
+                respond(socket, code)
                 return
             }
             val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)

@@ -51,9 +51,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -97,11 +95,15 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.i18n.MR
+import java.io.EOFException
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.net.ProtocolException
+import java.net.SocketException
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -1512,7 +1514,7 @@ class Downloader(
             // If the page list already exists, start from the file
             val pageList = download.pages ?: run {
                 // Otherwise, pull page list from network and add them to download object
-                val pages = download.source.getPageList(download.chapter.toSChapter())
+                val pages = retryChapterRequest { download.source.getPageList(download.chapter.toSChapter()) }
 
                 if (pages.isEmpty()) {
                     throw Exception(context.stringResource(MR.strings.page_list_empty_error))
@@ -1529,16 +1531,6 @@ class Downloader(
                     slots.acquire()
                     // Released on completion, since a page canceled before it starts never runs its body
                     launch(Dispatchers.IO) {
-                        // Fetch image URL if necessary
-                        if (page.imageUrl.isNullOrEmpty()) {
-                            page.status = Page.State.LoadPage
-                            try {
-                                page.imageUrl = download.source.getImageUrl(page)
-                            } catch (e: Throwable) {
-                                page.status = Page.State.Error(e)
-                            }
-                        }
-
                         getOrDownloadImage(page, download, tmpDir, splitTallImages = archiveExtension != "cstr")
                     }.invokeOnCompletion { slots.release() }
                 }
@@ -1809,11 +1801,6 @@ class Downloader(
      * @param tmpDir the temporary directory of the download.
      */
     private suspend fun getOrDownloadImage(page: Page, download: Download, tmpDir: UniFile, splitTallImages: Boolean) {
-        // If the image URL is empty, do nothing
-        if (page.imageUrl == null) {
-            return
-        }
-
         val digitCount = (download.pages?.size ?: 0).toString().length.coerceAtLeast(3)
         val filename = "%0${digitCount}d".format(Locale.ENGLISH, page.number)
 
@@ -1823,13 +1810,16 @@ class Downloader(
         }
 
         try {
-            // If the image is already downloaded, do nothing. Otherwise download from network
-            val file = when {
-                imageFile != null -> imageFile
-                chapterCache.isImageInCache(
-                    page.imageUrl!!,
-                ) -> copyImageFromCache(chapterCache.getImageFile(page.imageUrl!!), tmpDir, filename)
-                else -> downloadImage(page, download.source, tmpDir, filename, retry = !download.isCloudSync)
+            val file = imageFile ?: run {
+                val imageUrl = page.imageUrl?.takeIf(String::isNotEmpty) ?: run {
+                    page.status = Page.State.LoadPage
+                    retryChapterRequest { download.source.getImageUrl(page) }.also { page.imageUrl = it }
+                }
+                if (chapterCache.isImageInCache(imageUrl)) {
+                    copyImageFromCache(chapterCache.getImageFile(imageUrl), tmpDir, filename)
+                } else {
+                    downloadImage(page, download.source, tmpDir, filename)
+                }
             }
 
             // When the page is ready, set page path, progress (just in case) and status
@@ -1840,6 +1830,15 @@ class Downloader(
             page.status = Page.State.Ready
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
+            val stage = when (page.status) {
+                Page.State.LoadPage -> "image URL"
+                Page.State.DownloadImage -> "image download"
+                else -> "local image preparation"
+            }
+            logcat(LogPriority.WARN) {
+                val reason = if (e is HttpException) "HTTP ${e.code}" else e.javaClass.simpleName
+                "Chapter ${download.chapter.id} page ${page.number}: $stage failed ($reason)"
+            }
             // Mark this page as error and allow to download the remaining
             page.progress = 0
             page.status = Page.State.Error(e)
@@ -1860,34 +1859,41 @@ class Downloader(
         source: HttpSource,
         tmpDir: UniFile,
         filename: String,
-        retry: Boolean,
     ): UniFile {
         page.status = Page.State.DownloadImage
         page.progress = 0
-        return flow {
+        return retryChapterRequest {
             val file = tmpDir.findFile("$filename.tmp")
                 ?: tmpDir.createFile("$filename.tmp")!!
-            try {
-                source.getImage(page, file.length()).use { response ->
-                    response.body.source().saveTo(file.openOutputStream(response.code == 206))
-                    val extension = getImageExtension(response, file)
-                    emit(finalizeDownloadFile(file, tmpDir, "$filename.$extension"))
-                }
+            val existingSize = file.length()
+            val response = try {
+                source.getImage(page, existingSize)
             } catch (e: HttpException) {
-                if (e.code == 416) file.delete()
-                throw e
+                if (e.code != 416 || existingSize == 0L) throw e
+                file.openOutputStream().close()
+                source.getImage(page)
+            }
+            response.use {
+                it.body.source().saveTo(file.openOutputStream(it.code == 206))
+                finalizeDownloadFile(file, tmpDir, "$filename.${getImageExtension(it, file)}")
             }
         }
-            // Retry 3 times, waiting 2, 4 and 8 seconds between attempts.
-            .retryWhen { _, attempt ->
-                if (retry && attempt < 3) {
-                    delay((2L shl attempt.toInt()).seconds)
-                    true
-                } else {
-                    false
+    }
+
+    private suspend inline fun <T> retryChapterRequest(request: () -> T): T {
+        repeat(5) {
+            try {
+                return request()
+            } catch (error: Exception) {
+                when (error) {
+                    is HttpException -> if (error.code !in TRANSIENT_CHAPTER_HTTP_CODES) throw error
+                    is EOFException, is InterruptedIOException, is SocketException, is UnknownHostException -> Unit
+                    else -> throw error
                 }
+                delay(2.seconds)
             }
-            .first()
+        }
+        return request()
     }
 
     /**
@@ -2875,6 +2881,7 @@ class Downloader(
         private const val META_INFO_MANIFEST_FILE_NAME = "manifest.json"
         private const val CBZ_RANDOM_NONCE_FILE_NAME = ".mihon-random-nonce"
         private const val MAX_PARALLEL_CLOUD_UPLOADS = 5
+        private val TRANSIENT_CHAPTER_HTTP_CODES = setOf(408, 429, 500, 502, 503, 504)
     }
 }
 
