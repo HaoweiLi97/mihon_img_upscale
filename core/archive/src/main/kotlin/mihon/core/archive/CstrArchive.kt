@@ -331,7 +331,9 @@ private fun Bitmap.encodeWebp(quality: Int): ByteArray {
     }.toByteArray()
 }
 
-class CstrArchive(private val file: UniFile) {
+class CstrArchive(fileSize: Long, private val openStream: () -> InputStream) {
+    constructor(file: UniFile) : this(file.length(), file::openInputStream)
+
     private val pages: List<CstrPage>
     private val chunks: List<CstrChunk>
     private val metadataOffset: Long
@@ -343,8 +345,7 @@ class CstrArchive(private val file: UniFile) {
     val pageCount: Int get() = pages.size
 
     init {
-        val fileSize = file.length()
-        DataInputStream(file.openInputStream().buffered()).use { input ->
+        DataInputStream(openStream().buffered()).use { input ->
             val header = input.readBuffer(HEADER_SIZE)
             requireCstr(MAGIC.indices.all { header.get() == MAGIC[it] })
             requireCstr(header.short.toInt() == 1)
@@ -464,7 +465,7 @@ class CstrArchive(private val file: UniFile) {
     }
 
     private fun readImageBytes(offset: Long, size: Int): ByteArray =
-        DataInputStream(file.openInputStream()).use { input ->
+        DataInputStream(openStream()).use { input ->
             input.skipFully(offset)
             input.readBytes(size)
         }
@@ -472,7 +473,7 @@ class CstrArchive(private val file: UniFile) {
     fun openPage(index: Int): InputStream {
         val page = pages[index]
         val first = chunks[page.firstChunk]
-        return DataInputStream(file.openInputStream()).use { input ->
+        return DataInputStream(openStream()).use { input ->
             input.skipFully(payloadStart + first.offset)
             if (page.chunkCount == 1) {
                 input.readBytes(first.size).inputStream()

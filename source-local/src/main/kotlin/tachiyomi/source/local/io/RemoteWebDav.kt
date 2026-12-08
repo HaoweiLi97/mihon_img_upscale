@@ -2,6 +2,7 @@ package tachiyomi.source.local.io
 
 import eu.kanade.tachiyomi.network.await
 import eu.kanade.tachiyomi.network.parseDavDocument
+import okhttp3.Call
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -10,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.w3c.dom.Element
+import java.io.DataInputStream
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -58,6 +60,106 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
 
     suspend fun download(connection: RemoteComicConnection, path: List<String>): InputStream =
         openResponse(fileClient.newCall(request(connection, path).get().build()).await())
+
+    suspend fun openArchive(connection: RemoteComicConnection, path: List<String>): RemoteArchiveSource {
+        val request = request(connection, path).header("Accept-Encoding", "identity").get().build()
+        val call = fileClient.newCall(request.newBuilder().header("Range", "bytes=0-0").build())
+        return call.await().use { response ->
+            val size = response.validateRange(call, start = 0, end = 0)
+            response.readRange(call, ByteArray(1), 1)
+            val validator = response.header("ETag")?.let { ArchiveValidator("ETag", it) }
+                ?: response.header("Last-Modified")?.let { ArchiveValidator("Last-Modified", it) }
+            ArchiveSource(request, size, validator)
+        }
+    }
+
+    private inner class ArchiveSource(
+        private val request: Request,
+        override val size: Long,
+        private val validator: ArchiveValidator?,
+    ) : RemoteArchiveSource {
+        private val lock = Any()
+        private val calls = mutableSetOf<Call>()
+        private var closed = false
+
+        override fun read(offset: Long, data: ByteArray, length: Int): Int {
+            require(offset >= 0 && length in 0..data.size)
+            if (offset >= size || length == 0) return 0
+            val count = (size - offset).coerceAtMost(length.toLong()).toInt()
+            val end = offset + count - 1
+            val rangeRequest = request.newBuilder().header("Range", "bytes=$offset-$end").apply {
+                validator?.ifRange?.let { header("If-Range", it) }
+            }.build()
+            val call = synchronized(lock) {
+                if (closed) throw IOException("WebDAV archive was closed")
+                fileClient.newCall(rangeRequest).also(calls::add)
+            }
+            try {
+                return call.execute().use { response ->
+                    if (response.code == 416 || (response.code == 200 && validator?.ifRange != null)) {
+                        archiveChanged()
+                    }
+                    val total = response.validateRange(call, offset, end)
+                    if (total != size || validator?.matches(response) == false) archiveChanged()
+                    response.readRange(call, data, count)
+                    count
+                }
+            } finally {
+                synchronized(lock) { calls.remove(call) }
+            }
+        }
+
+        private fun archiveChanged(): Nothing {
+            close()
+            throw IOException("WebDAV archive changed while being read")
+        }
+
+        override fun close() {
+            val pending = synchronized(lock) {
+                closed = true
+                calls.toList()
+            }
+            pending.forEach(Call::cancel)
+        }
+    }
+
+    private data class ArchiveValidator(val header: String, val value: String) {
+        val ifRange = value.takeIf { header == "ETag" && it.startsWith('"') && it.endsWith('"') }
+
+        fun matches(response: Response): Boolean = response.header(header)?.let { it == value } ?: true
+    }
+
+    private fun Response.validateRange(call: Call, start: Long, end: Long): Long {
+        if (code != 206) {
+            call.cancel()
+            throw IOException("WebDAV server did not return a byte range (HTTP $code)")
+        }
+        val range = header("Content-Range")?.trim()?.let(contentRange::matchEntire)?.groupValues
+        val total = range?.get(3)?.toLongOrNull()
+        val encoding = header("Content-Encoding")
+        if (range == null || range[1].toLongOrNull() != start || range[2].toLongOrNull() != end ||
+            total == null || total <= end ||
+            (encoding != null && !encoding.equals("identity", ignoreCase = true))
+        ) {
+            call.cancel()
+            throw IOException("WebDAV server returned an invalid byte range")
+        }
+        return total
+    }
+
+    private fun Response.readRange(call: Call, data: ByteArray, length: Int) {
+        val contentLength = body.contentLength()
+        if (contentLength >= 0 && contentLength != length.toLong()) {
+            call.cancel()
+            throw IOException("WebDAV server returned an incorrect byte range length")
+        }
+        val input = DataInputStream(body.byteStream())
+        input.readFully(data, 0, length)
+        if (input.read() != -1) {
+            call.cancel()
+            throw IOException("WebDAV server returned an incorrect byte range length")
+        }
+    }
 
     private fun openResponse(response: Response): InputStream {
         if (response.code != 200) {
@@ -136,6 +238,7 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
     companion object {
         private const val DAV = "DAV:"
         private const val MAX_LIST_BYTES = 8 * 1024 * 1024
+        private val contentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)", RegexOption.IGNORE_CASE)
         private val properties = """
             <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getlastmodified/></d:prop></d:propfind>
         """.trimIndent().toRequestBody("application/xml; charset=utf-8".toMediaType())

@@ -12,6 +12,7 @@ android {
 dependencies {
     implementation(libs.jsoup)
     implementation(libs.archive)
+    implementation(libs.commons.compress)
     implementation(libs.image.decoder)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.okio)

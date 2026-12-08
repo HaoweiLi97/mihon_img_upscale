@@ -65,6 +65,7 @@ import eu.kanade.tachiyomi.ui.download.DownloadQueueScreen
 import eu.kanade.tachiyomi.ui.download.DownloadQueueViewModel
 import eu.kanade.tachiyomi.ui.library.LibraryItem
 import eu.kanade.tachiyomi.ui.main.MainActivity
+import eu.kanade.tachiyomi.ui.reader.loader.RemoteComicPageLoader
 import eu.kanade.tachiyomi.util.lang.Hash.md5
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -143,9 +144,13 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 import kotlin.io.path.createTempDirectory
+import kotlin.random.Random
 
 @RunWith(AndroidJUnit4::class)
 class WebDavDownloadIntegrationTest {
@@ -730,18 +735,14 @@ class WebDavDownloadIntegrationTest {
 
     @Test
     fun localComicsUseAnIndependentWebDavLoginToReadCstr() = runBlocking {
-        val image = File(root, "01.png")
-        val bitmap = Bitmap.createBitmap(4, 6, Bitmap.Config.ARGB_8888)
-        try {
-            image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        } finally {
-            bitmap.recycle()
-        }
+        val image = File(root, "01.png").apply { writeBytes(comicPng(4, 6)) }
+        val middle = File(root, "02.png").apply { writeBytes(largeComicPng()) }
+        val last = File(root, "03.png").apply { writeBytes(comicPng(6, 4)) }
         val fixture = File(root, "fixture.cstr").apply { createNewFile() }
         writeCstrArchive(
             root,
             checkNotNull(UniFile.fromFile(fixture)),
-            listOf(checkNotNull(UniFile.fromFile(image))),
+            listOf(image, middle, last).map { checkNotNull(UniFile.fromFile(it)) },
             org.json.JSONObject(),
             null,
         )
@@ -769,16 +770,73 @@ class WebDavDownloadIntegrationTest {
         val url = library.bookUrl(connection, listOf(entry.name), directory = false)
         val book = checkNotNull(library.resolve(url))
         assertEquals("Comic One", book.title)
-        val copy = book.downloadArchive()
+        val loader = RemoteComicPageLoader(context, book, this)
         try {
-            val archive = CstrArchive(checkNotNull(UniFile.fromFile(copy)))
-            assertEquals(1, archive.pageCount)
-            assertTrue(image.readBytes().contentEquals(archive.openPage(0).use { it.readBytes() }))
-            assertEquals(listOf(encodedPath), server.fileGets.toList())
+            val pages = loader.getPages()
+            assertEquals(3, pages.size)
+            assertArrayEquals(image.readBytes(), checkNotNull(pages.first().stream)().use { it.readBytes() })
+            assertArrayEquals(last.readBytes(), checkNotNull(pages.last().stream)().use { it.readBytes() })
+            assertPartialArchiveReads(encodedPath, fixture.length())
             assertEquals("another-account", downloads.cloudSyncUsername().get())
         } finally {
-            copy.delete()
+            loader.recycle()
         }
+    }
+
+    @Test
+    fun localComicsSeekIntoWebDavCbzWithoutDownloadingTheOtherPages() = runBlocking {
+        val first = comicPng(4, 6)
+        val last = comicPng(6, 4)
+        val archive = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                zip.setLevel(Deflater.NO_COMPRESSION)
+                listOf(first, largeComicPng(), last).forEachIndexed { index, page ->
+                    zip.putNextEntry(ZipEntry("${index + 1}.png"))
+                    zip.write(page)
+                    zip.closeEntry()
+                }
+            }
+        }.toByteArray()
+        val path = "/reading/Comic.cbz"
+        server.files[path] = archive
+        val library = RemoteComicLibrary(context, storage)
+        val connection = checkNotNull(
+            RemoteComicConnection.create(RemoteComicProtocol.WebDav, "${server.url}/reading/", "user", "pass"),
+        )
+        library.save(connection)
+        val book = checkNotNull(library.resolve(library.bookUrl(connection, listOf("Comic.cbz"), directory = false)))
+        val loader = RemoteComicPageLoader(context, book, this)
+        try {
+            val pages = loader.getPages()
+            assertEquals(3, pages.size)
+            assertArrayEquals(last, checkNotNull(pages.last().stream)().use { it.readBytes() })
+            assertArrayEquals(first, checkNotNull(pages.first().stream)().use { it.readBytes() })
+            assertPartialArchiveReads(path, archive.size.toLong())
+        } finally {
+            loader.recycle()
+        }
+    }
+
+    private fun comicPng(width: Int, height: Int, pixels: IntArray = IntArray(width * height)): ByteArray {
+        val bitmap = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+        return try {
+            ByteArrayOutputStream().apply { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, this)) }.toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun largeComicPng(): ByteArray {
+        val random = Random(123)
+        return comicPng(1024, 1024, IntArray(1024 * 1024) { random.nextInt() or 0xff000000.toInt() })
+    }
+
+    private fun assertPartialArchiveReads(path: String, archiveSize: Long) {
+        val ranges = server.fileRanges.toList()
+        val transferredBytes = ranges.sumOf { it.last.toLong() - it.first + 1 }
+        assertTrue("Expected a seek well into the archive", ranges.any { it.first > archiveSize / 2 })
+        assertTrue("Reading the selected pages still transferred the entire archive", transferredBytes < archiveSize)
+        assertEquals(List(ranges.size) { path }, server.fileGets.toList())
     }
 
     @Test
@@ -2254,6 +2312,7 @@ private class DavTestServer : AutoCloseable {
     val files = ConcurrentHashMap<String, ByteArray>()
     val images = AtomicInteger()
     val fileGets = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    val fileRanges = ConcurrentLinkedQueue<IntRange>()
     val conditionedPuts = AtomicInteger()
     val deletedCollections = java.util.concurrent.ConcurrentLinkedQueue<String>()
     val releaseLookups = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -2332,7 +2391,7 @@ private class DavTestServer : AutoCloseable {
                     respond(socket, failure)
                     return
                 }
-                files[path]?.let { respond(socket, 200, it) } ?: respond(socket, 404)
+                files[path]?.let { respondFile(socket, it, headers["range"]) } ?: respond(socket, 404)
             }
             "HEAD" -> {
                 releaseLookups += method
@@ -2443,20 +2502,43 @@ private class DavTestServer : AutoCloseable {
         }
     }
 
+    private fun respondFile(socket: Socket, bytes: ByteArray, range: String?) {
+        if (range == null) {
+            respond(socket, 200, bytes)
+            return
+        }
+        val bounds = Regex("bytes=(\\d+)-(\\d+)").matchEntire(range)?.groupValues
+        val start = bounds?.get(1)?.toIntOrNull()
+        val requestedEnd = bounds?.get(2)?.toIntOrNull()
+        if (start == null || requestedEnd == null || start > requestedEnd || start >= bytes.size) {
+            respond(socket, 416, additionalHeaders = listOf("Content-Range: bytes */${bytes.size}"))
+            return
+        }
+        val end = minOf(requestedEnd, bytes.lastIndex)
+        fileRanges += start..end
+        respond(
+            socket,
+            206,
+            bytes.copyOfRange(start, end + 1),
+            additionalHeaders = listOf("Content-Range: bytes $start-$end/${bytes.size}"),
+        )
+    }
+
     private fun respond(
         socket: Socket,
         code: Int,
         bytes: ByteArray = byteArrayOf(),
         mediaType: String = "application/octet-stream",
         headOnly: Boolean = false,
+        additionalHeaders: List<String> = emptyList(),
     ) {
         val output = socket.getOutputStream()
-        val headers = listOf(
+        val headers = (listOf(
             "HTTP/1.1 $code Test",
             "Content-Length: ${bytes.size}",
             "Content-Type: $mediaType",
             "Connection: close",
-        ).joinToString(separator = "\r\n", postfix = "\r\n\r\n")
+        ) + additionalHeaders).joinToString(separator = "\r\n", postfix = "\r\n\r\n")
         output.write(headers.toByteArray())
         if (!headOnly) output.write(bytes)
         output.flush()

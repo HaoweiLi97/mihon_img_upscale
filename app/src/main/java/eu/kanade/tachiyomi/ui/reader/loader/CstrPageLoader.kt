@@ -5,11 +5,13 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import mihon.core.archive.CstrArchive
 
-internal class CstrPageLoader(private val file: UniFile) : PageLoader() {
+internal class CstrPageLoader(private val openArchive: () -> CstrArchive) : PageLoader() {
+    constructor(file: UniFile) : this({ CstrArchive(file) })
+
     override var isLocal: Boolean = true
 
     override suspend fun getPages(): List<ReaderPage> {
-        val archive = CstrArchive(file)
+        val archive = openArchive()
         return List(archive.pageCount) { index ->
             ReaderPage(index, stream = {
                 check(!isRecycled)

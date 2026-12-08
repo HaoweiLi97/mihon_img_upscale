@@ -1,0 +1,11 @@
+package tachiyomi.source.local.io
+
+import java.io.Closeable
+
+/** A session for reading an archive at arbitrary byte offsets. */
+interface RemoteArchiveSource : Closeable {
+    val size: Long
+
+    /** Fills up to [length] bytes, returning zero at EOF. A premature EOF is an error. */
+    fun read(offset: Long, data: ByteArray, length: Int): Int
+}

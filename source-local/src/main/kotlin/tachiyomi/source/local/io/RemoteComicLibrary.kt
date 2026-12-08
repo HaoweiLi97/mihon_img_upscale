@@ -95,6 +95,12 @@ class RemoteComicLibrary(private val context: Context, private val preferences: 
             RemoteComicProtocol.Smb -> smb.open(connection, path)
         }
 
+    internal suspend fun openArchive(connection: RemoteComicConnection, path: List<String>): RemoteArchiveSource =
+        when (connection.protocol) {
+            RemoteComicProtocol.WebDav -> webDav.openArchive(connection, path)
+            RemoteComicProtocol.Smb -> smb.openArchive(connection, path)
+        }
+
     internal suspend fun downloadArchive(connection: RemoteComicConnection, path: List<String>): File {
         var temporary: File? = null
         try {
@@ -149,11 +155,18 @@ class RemoteComicBook internal constructor(
             return if (directory) name else name.substringBeforeLast('.')
         }
 
+    val archiveExtension: String get() = path.lastOrNull()?.substringAfterLast('.', "")?.lowercase().orEmpty()
+
     suspend fun images(): List<RemoteComicEntry> = library.list(connection, path).filter { it.image }
 
     fun openImage(name: String): InputStream {
         require(directory && isRemotePathComponent(name) && LocalBook.isImageName(name))
         return library.openImage(connection, path + name)
+    }
+
+    suspend fun openArchive(): RemoteArchiveSource {
+        require(!directory)
+        return library.openArchive(connection, path)
     }
 
     suspend fun downloadArchive(): File {

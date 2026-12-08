@@ -4,19 +4,39 @@ import android.content.Context
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import logcat.LogPriority
+import mihon.core.archive.ArchiveReader
+import mihon.core.archive.CstrArchive
+import mihon.core.archive.EpubReader
 import mihon.core.archive.archiveReader
-import mihon.core.archive.epubReader
-import tachiyomi.source.local.io.Format
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.source.local.io.RemoteComicBook
-import java.io.File
+import java.io.Closeable
+import kotlin.coroutines.coroutineContext
 
-internal class RemoteComicPageLoader(private val context: Context, private val book: RemoteComicBook) : PageLoader() {
+internal class RemoteComicPageLoader(
+    private val context: Context,
+    private val book: RemoteComicBook,
+    private val appScope: CoroutineScope,
+) : PageLoader() {
     override var isLocal: Boolean = true
-    private var archive: OpenArchive? = null
+    private val loadMutex = Mutex()
+    private var opened: OpenArchive? = null
+    private var archivePages: List<ReaderPage>? = null
 
-    override suspend fun getPages(): List<ReaderPage> {
+    override suspend fun getPages(): List<ReaderPage> = loadMutex.withLock {
+        synchronized(this) {
+            check(!isRecycled)
+            archivePages?.let { return@withLock it }
+        }
         if (book.directory) {
-            return book.images().mapIndexed { index, image ->
+            return@withLock book.images().mapIndexed { index, image ->
                 ReaderPage(index, stream = {
                     check(!isRecycled)
                     book.openImage(image.name)
@@ -24,44 +44,81 @@ internal class RemoteComicPageLoader(private val context: Context, private val b
             }
         }
 
-        val file = book.downloadArchive()
-        var loader: PageLoader? = null
+        val archive = when (val extension = book.archiveExtension) {
+            "cstr", "cbz", "zip", "epub", "tar", "cbt" -> openStreamingArchive(extension)
+            else -> openDownloadedArchive()
+        }
         try {
-            val format = Format.valueOf(checkNotNull(UniFile.fromFile(file)))
-            loader = when (format) {
-                is Format.Archive -> ArchivePageLoader(format.file.archiveReader(context))
-                is Format.Cstr -> CstrPageLoader(format.file)
-                is Format.Epub -> EpubPageLoader(format.file.epubReader(context))
-                is Format.Directory -> error("Expected a comic archive")
-            }
-            val pages = loader.getPages()
+            val pages = archive.loader.getPages()
+            coroutineContext.ensureActive()
             synchronized(this) {
                 check(!isRecycled)
-                archive = OpenArchive(file, loader)
+                opened = archive
+                archivePages = pages
             }
-            return pages
+            pages
         } catch (error: Throwable) {
-            try {
-                loader?.recycle()
-            } finally {
-                file.delete()
-            }
+            runCatching(archive::close).exceptionOrNull()?.let(error::addSuppressed)
             throw error
         }
     }
 
-    @Synchronized
-    override fun recycle() {
-        super.recycle()
-        archive?.let {
-            archive = null
-            try {
-                it.loader.recycle()
-            } finally {
-                it.file.delete()
+    private suspend fun openStreamingArchive(extension: String): OpenArchive {
+        val source = BufferedRemoteArchive(book.openArchive())
+        return openWith(source) {
+            when (extension) {
+                "cstr" -> CstrPageLoader { CstrArchive(source.size, source::openStream) }
+                "epub" -> {
+                    val reader = ArchiveReader(source.size, ArchiveReader.StreamFormat.Zip, source::read)
+                    try {
+                        EpubPageLoader(EpubReader(reader))
+                    } catch (error: Throwable) {
+                        runCatching(reader::close).exceptionOrNull()?.let(error::addSuppressed)
+                        throw error
+                    }
+                }
+                "tar", "cbt" -> ArchivePageLoader(
+                    ArchiveReader(source.size, ArchiveReader.StreamFormat.Tar, source::read),
+                )
+                else -> ArchivePageLoader(ArchiveReader(source.size, ArchiveReader.StreamFormat.Zip, source::read))
             }
         }
     }
 
-    private data class OpenArchive(val file: File, val loader: PageLoader)
+    private suspend fun openDownloadedArchive(): OpenArchive {
+        val file = book.downloadArchive()
+        return openWith(Closeable { file.delete() }) {
+            ArchivePageLoader(checkNotNull(UniFile.fromFile(file)).archiveReader(context))
+        }
+    }
+
+    private inline fun openWith(resource: Closeable, createLoader: () -> PageLoader): OpenArchive = try {
+        OpenArchive(createLoader(), resource)
+    } catch (error: Throwable) {
+        runCatching(resource::close).exceptionOrNull()?.let(error::addSuppressed)
+        throw error
+    }
+
+    override fun recycle() {
+        val archive = synchronized(this) {
+            super.recycle()
+            archivePages = null
+            opened.also { opened = null }
+        } ?: return
+        appScope.launch(Dispatchers.IO) {
+            runCatching(archive::close).onFailure { error ->
+                logcat(LogPriority.WARN, error) { "Failed to close remote comic" }
+            }
+        }
+    }
+
+    private class OpenArchive(val loader: PageLoader, private val resource: Closeable) : Closeable {
+        override fun close() {
+            try {
+                loader.recycle()
+            } finally {
+                resource.close()
+            }
+        }
+    }
 }

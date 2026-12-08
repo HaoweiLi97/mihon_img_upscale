@@ -82,6 +82,71 @@ class RemoteWebDavTest {
         }
     }
 
+    @Test
+    fun `archive reads seek using byte ranges across HTTPS redirects`() = runBlocking {
+        httpServer().use { dav ->
+            httpsServer().use { content ->
+                repeat(2) { dav.enqueue(redirect(content.tlsUrl("/archive.cstr").toString())) }
+                content.enqueue(partial("0-0/8", "a", etag = "\"version-1\""))
+                content.enqueue(partial("5-7/8", "fgh", etag = "\"version-1\""))
+
+                val connection = connection(dav.url("/dav/"))
+                reader.openArchive(connection, listOf("archive.cstr")).use { archive ->
+                    val data = ByteArray(8)
+                    assertEquals(8L, archive.size)
+                    assertEquals(3, archive.read(5, data, data.size))
+                    assertEquals("fgh", data.decodeToString(endIndex = 3))
+                    assertEquals(0, archive.read(8, data, data.size))
+                }
+
+                assertEquals("bytes=0-0", dav.takeHeaders()["Range"])
+                assertEquals("bytes=5-7", dav.takeHeaders()["Range"])
+                val initial = content.takeHeaders()
+                val seek = content.takeHeaders()
+                assertEquals("bytes=0-0", initial["Range"])
+                assertEquals("bytes=5-7", seek["Range"])
+                assertEquals("identity", seek["Accept-Encoding"])
+                assertEquals("\"version-1\"", seek["If-Range"])
+                assertNull(initial["Authorization"])
+                assertNull(seek["Authorization"])
+                assertEquals(2, content.requestCount)
+            }
+        }
+    }
+
+    @Test
+    fun `archive opening rejects a full response to a byte range probe`() = runBlocking {
+        httpServer().use { dav ->
+            dav.enqueue(body("full archive"))
+
+            val failure = assertThrows<IOException> {
+                reader.openArchive(connection(dav.url("/dav/")), listOf("archive.cstr")).close()
+            }
+
+            assertEquals("WebDAV server did not return a byte range (HTTP 200)", failure.message)
+            assertEquals("bytes=0-0", dav.takeHeaders()["Range"])
+        }
+    }
+
+    @Test
+    fun `archive reads reject a different byte range or archive size`() = runBlocking {
+        httpServer().use { dav ->
+            dav.enqueue(partial("0-0/8", "a"))
+            dav.enqueue(partial("3-4/8", "de"))
+            dav.enqueue(partial("5-6/9", "fg"))
+
+            reader.openArchive(connection(dav.url("/dav/")), listOf("archive.cstr")).use { archive ->
+                val data = ByteArray(2)
+                assertThrows<IOException> { archive.read(5, data, data.size) }
+                val changed = assertThrows<IOException> { archive.read(5, data, data.size) }
+                assertEquals("WebDAV archive changed while being read", changed.message)
+                assertThrows<IOException> { archive.read(5, data, data.size) }
+            }
+
+            assertEquals(3, dav.requestCount)
+        }
+    }
+
     private fun httpServer() = MockWebServer().apply { start(loopback, 0) }
 
     private fun httpsServer() = MockWebServer().apply {
@@ -92,8 +157,9 @@ class RemoteWebDavTest {
 
     private fun MockWebServer.tlsUrl(path: String) = url(path).newBuilder().host(TLS_HOST).build()
 
-    private fun MockWebServer.authorization(): String? =
-        checkNotNull(takeRequest(1, TimeUnit.SECONDS)).headers["Authorization"]
+    private fun MockWebServer.takeHeaders() = checkNotNull(takeRequest(1, TimeUnit.SECONDS)).headers
+
+    private fun MockWebServer.authorization(): String? = takeHeaders()["Authorization"]
 
     private fun InputStream.readText() = bufferedReader().use { it.readText() }
 
@@ -104,6 +170,13 @@ class RemoteWebDavTest {
     private fun redirect(location: String) = MockResponse.Builder().code(302).addHeader("Location", location).build()
 
     private fun body(text: String) = MockResponse.Builder().body(text).build()
+
+    private fun partial(range: String, text: String, etag: String? = null) = MockResponse.Builder()
+        .code(206)
+        .addHeader("Content-Range", "bytes $range")
+        .apply { etag?.let { addHeader("ETag", it) } }
+        .body(text)
+        .build()
 
     companion object {
         private const val TLS_HOST = "download.test"

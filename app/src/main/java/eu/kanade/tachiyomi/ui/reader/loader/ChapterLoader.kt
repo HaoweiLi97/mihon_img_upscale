@@ -110,7 +110,7 @@ class ChapterLoader(
             )
             source is LocalSource -> {
                 val localChapter = dbChapter.toSChapter()
-                source.getRemoteBook(localChapter)?.let { RemoteComicPageLoader(context, it) } ?: when (
+                source.getRemoteBook(localChapter)?.let { RemoteComicPageLoader(context, it, appScope) } ?: when (
                     val format = source.getFormat(localChapter)
                 ) {
                     is Format.Directory -> DirectoryPageLoader(format.file, LocalBook.isBook(dbChapter.url))

@@ -9,8 +9,12 @@ import com.hierynomus.smbj.SMBClient
 import com.hierynomus.smbj.SmbConfig
 import com.hierynomus.smbj.auth.AuthenticationContext
 import com.hierynomus.smbj.auth.NtlmAuthenticator
+import com.hierynomus.smbj.common.SMBRuntimeException
 import com.hierynomus.smbj.share.DiskShare
+import com.hierynomus.smbj.share.File
+import java.io.EOFException
 import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.EnumSet
 import java.util.concurrent.TimeUnit
@@ -46,7 +50,58 @@ internal class RemoteSmb {
             }
         }
 
-    fun open(connection: RemoteComicConnection, path: List<String>): InputStream {
+    fun open(connection: RemoteComicConnection, path: List<String>): InputStream =
+        openFile(connection, path) { file, resources ->
+            object : FilterInputStream(file.inputStream) {
+                override fun close() {
+                    resources.use { super.close() }
+                }
+            }
+        }
+
+    fun openArchive(connection: RemoteComicConnection, path: List<String>): RemoteArchiveSource =
+        openFile(connection, path) { file, resources ->
+            val fileSize = file.length
+            if (fileSize < 0L) throw IOException("Invalid SMB archive size")
+
+            object : RemoteArchiveSource {
+                override val size = fileSize
+                private var closed = false
+
+                @Synchronized
+                override fun read(offset: Long, data: ByteArray, length: Int): Int {
+                    require(offset >= 0L && length in 0..data.size)
+                    if (closed) throw IOException("SMB archive is closed")
+                    if (offset >= size) return 0
+
+                    val count = minOf(length.toLong(), size - offset).toInt()
+                    var filled = 0
+                    try {
+                        while (filled < count) {
+                            val read = file.read(data, offset + filled, filled, count - filled)
+                            if (read <= 0) throw EOFException("SMB archive ended before its reported size")
+                            filled += read
+                        }
+                    } catch (error: SMBRuntimeException) {
+                        throw IOException("SMB archive read failed", error)
+                    }
+                    return filled
+                }
+
+                @Synchronized
+                override fun close() {
+                    if (closed) return
+                    closed = true
+                    resources.close()
+                }
+            }
+        }
+
+    private inline fun <T> openFile(
+        connection: RemoteComicConnection,
+        path: List<String>,
+        wrap: (File, SmbResources) -> T,
+    ): T {
         val resources = SmbResources()
         try {
             val share = resources.share(connection)
@@ -60,11 +115,7 @@ internal class RemoteSmb {
                     null,
                 ),
             )
-            return object : FilterInputStream(file.inputStream) {
-                override fun close() {
-                    resources.use { super.close() }
-                }
-            }
+            return wrap(file, resources)
         } catch (error: Throwable) {
             runCatching { resources.close() }.exceptionOrNull()?.let(error::addSuppressed)
             throw error
