@@ -81,7 +81,7 @@ class CstrArchiveTest {
         val file = File.createTempFile("local-reader-", ".CSTR", context.cacheDir)
         try {
             // ComicStream's CSTR v1 reference file has no cover or thumbnails and three color strips.
-            file.writeBytes(
+            val sample =
                 """
                 4353545201000000020000000300000020000000000000005c00000012000000
                 02000000040000000000000002000000
@@ -93,8 +93,21 @@ class CstrArchiveTest {
                 524946461c000000574542505650384c0f0000002f014000000710f58ffe0722a2ff0100
                 524946461c000000574542505650384c0f0000002f014000000750c0ccfe0722a2ff0100
                 524946461c000000574542505650384c0f0000002f014000000710d1fffe0722a2ff0100
-                """.trimIndent().replace("\n", "").hexToByteArray(),
+                """.trimIndent().replace("\n", "").hexToByteArray()
+            file.writeBytes(sample)
+            val reads = mutableListOf<LongRange>()
+            val ranged = CstrArchive(
+                sample.size.toLong(),
+                { sample.inputStream() },
+                { _, offset, length ->
+                    reads += offset until (offset + length)
+                    sample.inputStream(offset.toInt(), length.toInt())
+                },
             )
+            assertEquals(listOf(2, 2), ranged.stripHeights(0))
+            reads.clear()
+            assertArrayEquals(sample.copyOfRange(178, 214), ranged.readStrip(0, 1))
+            assertEquals(listOf(178L until 214L), reads)
             val localFile = checkNotNull(UniFile.fromFile(file))
             assertEquals(listOf(localFile), LocalBook.visibleFiles(listOf(localFile)))
             val format = Format.valueOf(localFile) as Format.Cstr

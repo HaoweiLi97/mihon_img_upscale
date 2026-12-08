@@ -286,6 +286,9 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
                 is ChapterTransition -> onTransitionSelected(item)
             }
         }
+        for (child in recycler.children) {
+            (recycler.getChildViewHolder(child) as? WebtoonPageHolder)?.updateCstrStripViewport()
+        }
     }
 
     /**

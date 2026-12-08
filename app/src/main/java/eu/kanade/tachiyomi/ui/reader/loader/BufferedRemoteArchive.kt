@@ -10,11 +10,24 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 
 /** Shares a bounded cache between the archive index, page reads, and previews. */
-internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : Closeable {
+internal class BufferedRemoteArchive(
+    private val source: RemoteArchiveSource,
+    private val blockSize: Int = 256 * 1024,
+) : Closeable {
+    init {
+        require(blockSize > 0)
+    }
+
     val size: Long get() = source.size
 
     private val blocks = LinkedHashMap<Long, ByteArray>(MAX_BLOCKS, 0.75f, true)
     private var closed = false
+
+    fun selectPage(index: Int) {
+        synchronized(blocks) {
+            if (!closed) pageRanges.selectPage(this, index)
+        }
+    }
 
     fun read(offset: Long, data: ByteArray, length: Int): Int = read(offset, data, 0, length)
 
@@ -38,7 +51,7 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
         }
     }
 
-    fun openPageRange(offset: Long, length: Long): InputStream {
+    fun openPageRange(pageIndex: Int, offset: Long, length: Long): InputStream {
         require(offset in 0..size && length in 0..(size - offset))
         return object : InputStream() {
             private val end = offset + length
@@ -87,9 +100,13 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
                     val start = nextOffset
                     val count = minOf(windowSize, end - start).toInt()
                     nextOffset += count
-                    val request = FutureTask { ByteArray(count).also { readPageWindow(start, it) } }
+                    val request = synchronized(blocks) {
+                        if (closed) throw IOException("Remote archive is closed")
+                        pageRanges.submit(this@BufferedRemoteArchive, pageIndex) {
+                            ByteArray(count).also { readPageWindow(start, it) }
+                        }
+                    }
                     pending.addLast(request)
-                    pageRangeExecutor.execute(request)
                 }
             }
 
@@ -103,7 +120,7 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
     private fun readPageWindow(offset: Long, data: ByteArray) {
         synchronized(blocks) {
             if (closed) throw IOException("Remote archive is closed")
-            val blockOffset = offset / BLOCK_SIZE * BLOCK_SIZE
+            val blockOffset = offset / blockSize * blockSize
             val cached = blocks[blockOffset]
             val start = (offset - blockOffset).toInt()
             if (cached != null && data.size <= cached.size - start) {
@@ -120,7 +137,7 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
         var copied = 0
         while (copied < count) {
             val position = offset + copied
-            val blockOffset = position / BLOCK_SIZE * BLOCK_SIZE
+            val blockOffset = position / blockSize * blockSize
             val block = blockAt(blockOffset)
             val inBlock = (position - blockOffset).toInt()
             val bytes = minOf(count - copied, block.size - inBlock)
@@ -135,7 +152,7 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
             if (closed) throw IOException("Remote archive is closed")
             blocks[offset]?.let { return it }
         }
-        val bytes = ByteArray(minOf(BLOCK_SIZE.toLong(), size - offset).toInt())
+        val bytes = ByteArray(minOf(blockSize.toLong(), size - offset).toInt())
         readFromSource(offset, bytes)
         return synchronized(blocks) {
             if (closed) throw IOException("Remote archive is closed")
@@ -157,15 +174,15 @@ internal class BufferedRemoteArchive(private val source: RemoteArchiveSource) : 
             closed = true
             blocks.clear()
         }
+        pageRanges.cancel(this)
         source.close()
     }
 
     private companion object {
-        const val BLOCK_SIZE = 256 * 1024
         const val MAX_BLOCKS = 8
         const val PAGE_RANGE_SIZE = 2L * 1024 * 1024
         const val MIN_PARALLEL_BYTES = 1024L * 1024
-        const val PAGE_READ_AHEAD = 2
-        val pageRangeExecutor = Dispatchers.IO.limitedParallelism(4).asExecutor()
+        const val PAGE_READ_AHEAD = 4
+        val pageRanges = RemotePageRangeScheduler(Dispatchers.IO.asExecutor())
     }
 }

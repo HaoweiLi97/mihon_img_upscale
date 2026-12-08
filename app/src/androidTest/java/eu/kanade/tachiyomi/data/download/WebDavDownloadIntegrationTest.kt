@@ -775,6 +775,7 @@ class WebDavDownloadIntegrationTest {
         try {
             val pages = loader.getPages()
             assertEquals(3, pages.size)
+            assertEquals(listOf(0..65535), server.fileRanges.toList())
             assertArrayEquals(image.readBytes(), checkNotNull(pages.first().stream)().use { it.readBytes() })
             assertArrayEquals(last.readBytes(), checkNotNull(pages.last().stream)().use { it.readBytes() })
             assertPartialArchiveReads(encodedPath, fixture.length())

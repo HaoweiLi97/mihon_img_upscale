@@ -9,6 +9,7 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
+import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
@@ -111,6 +112,50 @@ class RemoteWebDavTest {
                 assertNull(seek["Authorization"])
                 assertEquals(2, content.requestCount)
             }
+        }
+    }
+
+    @Test
+    fun `CSTR bootstrap bytes are reused and only the uncached remainder is requested`() = runBlocking {
+        httpServer().use { dav ->
+            val prefix = "a".repeat(64 * 1024 - 2) + "bc"
+            val etag = "\"version-1\""
+            dav.enqueue(partial("0-65535/65540", prefix, etag))
+            dav.enqueue(partial("65536-65537/65540", "de", etag))
+
+            reader.openArchive(connection(dav.url("/dav/")), listOf("archive.cstr"), probeBytes = 64 * 1024).use { archive ->
+                val index = ByteArray(prefix.length)
+                assertEquals(prefix.length, archive.read(0, index, index.size))
+                assertArrayEquals(prefix.toByteArray(), index)
+                assertEquals(1, dav.requestCount)
+
+                val page = ByteArray(4)
+                assertEquals(4, archive.read(65534, page, page.size))
+                assertEquals("bcde", page.decodeToString())
+            }
+
+            assertEquals("bytes=0-65535", dav.takeHeaders()["Range"])
+            val remainder = dav.takeHeaders()
+            assertEquals("bytes=65536-65537", remainder["Range"])
+            assertEquals(etag, remainder["If-Range"])
+            assertEquals(2, dav.requestCount)
+        }
+    }
+
+    @Test
+    fun `CSTR bootstrap can be clipped at EOF and serve the entire small archive`() = runBlocking {
+        httpServer().use { dav ->
+            dav.enqueue(partial("0-7/8", "abcdefgh"))
+
+            reader.openArchive(connection(dav.url("/dav/")), listOf("archive.cstr"), probeBytes = 64 * 1024).use { archive ->
+                val data = ByteArray(8)
+                assertEquals(8L, archive.size)
+                assertEquals(4, archive.read(4, data, data.size))
+                assertEquals("efgh", data.decodeToString(endIndex = 4))
+            }
+
+            assertEquals("bytes=0-65535", dav.takeHeaders()["Range"])
+            assertEquals(1, dav.requestCount)
         }
     }
 

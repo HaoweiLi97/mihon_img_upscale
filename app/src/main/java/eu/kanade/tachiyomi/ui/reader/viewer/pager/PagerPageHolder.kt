@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -139,6 +140,14 @@ class PagerPageHolder(
             enhancedImageSourceFactory = { buildEnhancedDisplaySource(it) }
         }
         loadJob = scope.launch { loadPageAndProcessStatus() }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (loadJob == null && page.chapter.pageLoader is RemoteComicPageLoader) {
+            hasLoadedImage = false
+            loadJob = scope.launch { loadPageAndProcessStatus() }
+        }
     }
 
     /**
@@ -283,31 +292,7 @@ class PagerPageHolder(
 
         try {
             val renderedPage = withIOContext {
-                val splitPages = mutableSetOf<ReaderPage>()
-                val source = currentDisplayStream(page)?.use { s1 ->
-                    val primarySource = Buffer().readFrom(s1)
-                    if (extraPage != null) {
-                        currentDisplayStream(extraPage!!)?.use { s2 ->
-                            mergeOrSplitPages(
-                                pageSourceForCombinedDisplay(page, primarySource),
-                                pageSourceForCombinedDisplay(extraPage!!, Buffer().readFrom(s2)),
-                            )
-                        }
-                    } else {
-                        splitPages += detectPageSpread(primarySource)
-                        if (requiresSplitBeforeSpreadDetection(page, primarySource)) {
-                            splitPages += page
-                        }
-                        process(item, primarySource)
-                    }
-                }!!
-                val isAnimated = ImageUtil.isAnimatedAndSupported(source)
-                val background = if (!isAnimated && viewer.config.automaticBackground) {
-                    ImageUtil.chooseBackground(context, source.peek().inputStream())
-                } else {
-                    null
-                }
-                RenderedPage(source, isAnimated, background, splitPages)
+                if (remoteLoader == null) renderPage() else runInterruptible { renderPage() }
             }
             withContext(Dispatchers.Main) {
                 setImage(
@@ -345,6 +330,34 @@ class PagerPageHolder(
                 setError(e)
             }
         }
+    }
+
+    private fun renderPage(): RenderedPage {
+        val splitPages = mutableSetOf<ReaderPage>()
+        val source = currentDisplayStream(page)?.use { s1 ->
+            val primarySource = Buffer().readFrom(s1)
+            if (extraPage != null) {
+                currentDisplayStream(extraPage!!)?.use { s2 ->
+                    mergeOrSplitPages(
+                        pageSourceForCombinedDisplay(page, primarySource),
+                        pageSourceForCombinedDisplay(extraPage!!, Buffer().readFrom(s2)),
+                    )
+                }
+            } else {
+                splitPages += detectPageSpread(primarySource)
+                if (requiresSplitBeforeSpreadDetection(page, primarySource)) {
+                    splitPages += page
+                }
+                process(item, primarySource)
+            }
+        }!!
+        val isAnimated = ImageUtil.isAnimatedAndSupported(source)
+        val background = if (!isAnimated && viewer.config.automaticBackground) {
+            ImageUtil.chooseBackground(context, source.peek().inputStream())
+        } else {
+            null
+        }
+        return RenderedPage(source, isAnimated, background, splitPages)
     }
 
     private suspend fun awaitCombinedPageLayoutIfNeeded() {

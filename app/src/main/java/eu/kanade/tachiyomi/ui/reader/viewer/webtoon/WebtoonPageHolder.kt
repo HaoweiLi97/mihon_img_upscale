@@ -1,11 +1,14 @@
 package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
+import android.content.Context
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.view.doOnLayout
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updateMargins
@@ -13,17 +16,20 @@ import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.ui.reader.model.ReaderCstrStrip
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
 import eu.kanade.tachiyomi.ui.webview.WebViewActivity
 import eu.kanade.tachiyomi.util.system.dpToPx
 import eu.kanade.tachiyomi.util.waifu2x.ImageEnhancer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
@@ -54,6 +60,11 @@ class WebtoonPageHolder(
         val enhancementVariant: String,
     )
 
+    private class MountedCstrStrip(val view: FrameLayout) {
+        var job: Job? = null
+        var image: ReaderPageImageView? = null
+    }
+
     /**
      * Loading progress bar to indicate the current progress.
      */
@@ -82,6 +93,8 @@ class WebtoonPageHolder(
 
     private val segmentFrames = mutableListOf<ReaderPageImageView>()
     private val loadedSegments = linkedSetOf<Int>()
+    private var cstrStripLayout: CstrStripLayout? = null
+    private val mountedCstrStrips = mutableMapOf<Int, MountedCstrStrip>()
     private var pendingSelectionSequence: Int? = null
     private var lastSelectionSequence = -1
 
@@ -99,6 +112,19 @@ class WebtoonPageHolder(
 
     init {
         frame.addView(pageContainer, 0, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        frame.addOnAttachStateChangeListener(
+            object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    viewer.recycler.post { updateCstrStripViewport() }
+                }
+
+                override fun onViewDetachedFromWindow(view: View) {
+                    scope.launch {
+                        if (!frame.isAttachedToWindow) releaseCstrStrips()
+                    }
+                }
+            },
+        )
         refreshLayoutParams()
     }
 
@@ -106,6 +132,11 @@ class WebtoonPageHolder(
      * Binds the given [page] with this view holder, subscribing to its state.
      */
     fun bind(page: ReaderPage) {
+        loadJob?.cancel()
+        if (cstrStripLayout != null) {
+            clearCstrDisplay()
+            progressContainer.isVisible = true
+        }
         this.page = page
         frame.pageIndex = page.index
         frame.mangaId = viewer.activity.viewModel.manga?.id ?: -1L
@@ -114,7 +145,6 @@ class WebtoonPageHolder(
         frame.controlsCurrentPageSelection = false
         pendingSelectionSequence = null
         lastSelectionSequence = -1
-        loadJob?.cancel()
         loadJob = scope.launch { loadPageAndProcessStatus() }
         refreshLayoutParams()
     }
@@ -124,15 +154,17 @@ class WebtoonPageHolder(
     fun notifyPageSelected(selectionSequence: Int) {
         if (lastSelectionSequence == selectionSequence) return
         pendingSelectionSequence = selectionSequence
-        if (segmentFrames.isEmpty()) return
+        val imageFrames = segmentFrames + mountedCstrStrips.values.mapNotNull { it.image }
+        if (imageFrames.isEmpty()) return
 
         lastSelectionSequence = selectionSequence
-        segmentFrames.forEach { it.onPageSelected(true) }
+        imageFrames.forEach { it.onPageSelected(true) }
         pendingSelectionSequence = null
     }
 
     fun preloadLeadingSegment() {
-        segmentFrames.firstOrNull()?.promoteEnhancementRequest(highPriority = true)
+        val leading = segmentFrames.firstOrNull() ?: mountedCstrStrips[0]?.image
+        leading?.promoteEnhancementRequest(highPriority = true)
     }
 
     private fun refreshLayoutParams() {
@@ -153,6 +185,7 @@ class WebtoonPageHolder(
         loadJob?.cancel()
         loadJob = null
 
+        clearCstrDisplay()
         removeErrorLayout()
         loadedSegments.clear()
         pendingSelectionSequence = null
@@ -227,6 +260,15 @@ class WebtoonPageHolder(
         progressIndicator.setProgress(0)
 
         val page = page ?: return
+        val strips = page.cstrStrips
+        if (!strips.isNullOrEmpty() && !viewer.config.imageCropBorders) {
+            val needsWholePageTransform = strips.first().width.toLong() > strips.sumOf { it.height.toLong() } &&
+                (viewer.config.dualPageRotateToFit || viewer.config.dualPageSplit)
+            if (!needsWholePageTransform) {
+                bindCstrStrips(page, strips)
+                return
+            }
+        }
         val streamFn = page.stream ?: return
 
         try {
@@ -272,11 +314,7 @@ class WebtoonPageHolder(
         // The loader cannot know that Webtoon will split this source, so it may already have
         // queued a full-page request. Segment variants are the only results displayed here;
         // cancel the redundant full-page work as soon as splitting is confirmed.
-        val mangaId = page.chapter.chapter.mangaId
-        val chapterId = page.chapter.chapter.id
-        if (mangaId != null && chapterId != null) {
-            ImageEnhancer.cancel(mangaId, chapterId, page.index, page.enhancementKeySuffix)
-        }
+        cancelWholePageEnhancement(page)
 
         return splitSegments.mapIndexed { index, bytes ->
             DisplaySegment(
@@ -287,44 +325,180 @@ class WebtoonPageHolder(
         }
     }
 
+    private fun cancelWholePageEnhancement(page: ReaderPage) {
+        val mangaId = page.chapter.chapter.mangaId ?: return
+        val chapterId = page.chapter.chapter.id ?: return
+        ImageEnhancer.cancel(mangaId, chapterId, page.index, page.enhancementKeySuffix)
+    }
+
+    private fun bindCstrStrips(page: ReaderPage, strips: List<ReaderCstrStrip>) {
+        clearCstrDisplay()
+        ensureSegmentFrames(0)
+        loadedSegments.clear()
+        if (strips.size > 1) cancelWholePageEnhancement(page)
+        val layout = CstrStripLayout(context, strips)
+        cstrStripLayout = layout
+        pageContainer.addView(layout, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        progressContainer.isVisible = false
+        removeErrorLayout()
+        layout.doOnLayout { viewer.recycler.post { updateCstrStripViewport() } }
+    }
+
+    internal fun updateCstrStripViewport() {
+        val layout = cstrStripLayout ?: return
+        val boundPage = page ?: return
+        if (!frame.isAttachedToWindow || !layout.isLaidOut || layout.height == 0) return
+
+        val recycler = viewer.recycler
+        val layoutTop = frame.top + pageContainer.top + layout.top
+        val viewportTop = recycler.paddingTop - layoutTop
+        val viewportBottom = recycler.height - recycler.paddingBottom - layoutTop
+        val visible = layout.intersectingStrips(viewportTop, viewportBottom)
+        val desired = when {
+            visible != null -> visible.first..minOf(visible.last + 2, layout.strips.lastIndex)
+            viewportBottom in -320.dpToPx..0 -> 0..minOf(1, layout.strips.lastIndex)
+            else -> IntRange.EMPTY
+        }
+
+        val keep = if (desired.isEmpty()) desired else (desired.first - 1).coerceAtLeast(0)..desired.last
+        mountedCstrStrips.keys.filterNot { it in keep }.forEach(::unmountCstrStrip)
+        desired.forEach { index -> mountCstrStrip(boundPage, layout, index) }
+    }
+
+    private fun mountCstrStrip(page: ReaderPage, layout: CstrStripLayout, index: Int) {
+        if (index in mountedCstrStrips) return
+        val strip = layout.strips[index]
+        val mount = MountedCstrStrip(FrameLayout(context))
+        mountedCstrStrips[index] = mount
+        layout.addStrip(index, mount.view)
+        val progress = ReaderProgressIndicator(context)
+        mount.view.addView(progress)
+
+        mount.job = scope.launch {
+            try {
+                val segment = runInterruptible(Dispatchers.IO) {
+                    val bytes = strip.open().use { it.readBytes() }
+                    DisplaySegment(bytes, isAnimated = false, enhancementVariant = cstrStripVariant(page, index))
+                }
+                if (mountedCstrStrips[index] !== mount) return@launch
+                val image = ReaderPageImageView(context, isWebtoon = true)
+                mount.image = image
+                mount.view.addView(image, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+                bindSegmentFrame(
+                    image,
+                    page,
+                    index,
+                    segment,
+                    cropBorders = false,
+                    onLoaded = { progress.hide() },
+                    onError = { error -> mount.view.post { showCstrStripError(page, layout, index, mount, error) } },
+                )
+                pendingSelectionSequence?.let(::notifyPageSelected)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                logcat(LogPriority.ERROR, error)
+                showCstrStripError(page, layout, index, mount, error)
+            }
+        }
+    }
+
+    private fun showCstrStripError(
+        page: ReaderPage,
+        layout: CstrStripLayout,
+        index: Int,
+        mount: MountedCstrStrip,
+        error: Throwable?,
+    ) {
+        if (mountedCstrStrips[index] !== mount) return
+        mount.image?.recycle()
+        mount.image = null
+        mount.view.removeAllViews()
+        ReaderErrorBinding.inflate(LayoutInflater.from(context), mount.view, true).apply {
+            actionOpenInWebView.isVisible = false
+            errorMessage.text = with(context) { error?.formattedMessage }
+                ?: context.stringResource(MR.strings.decode_image_error)
+            actionRetry.setOnClickListener {
+                unmountCstrStrip(index)
+                mountCstrStrip(page, layout, index)
+            }
+        }
+    }
+
+    private fun unmountCstrStrip(index: Int) {
+        val mount = mountedCstrStrips.remove(index) ?: return
+        mount.job?.cancel()
+        mount.image?.recycle()
+        cstrStripLayout?.removeView(mount.view)
+    }
+
+    private fun releaseCstrStrips() {
+        mountedCstrStrips.keys.toList().forEach(::unmountCstrStrip)
+    }
+
+    private fun clearCstrDisplay() {
+        releaseCstrStrips()
+        cstrStripLayout?.let(pageContainer::removeView)
+        cstrStripLayout = null
+    }
+
+    private fun cstrStripVariant(page: ReaderPage, index: Int): String =
+        listOf(page.enhancementKeySuffix, "cstr_strip_${index + 1}").filter(String::isNotEmpty).joinToString("__")
+
     private fun bindDisplaySegments(page: ReaderPage, segments: List<DisplaySegment>) {
+        clearCstrDisplay()
         ensureSegmentFrames(segments.size)
         loadedSegments.clear()
 
         segments.forEachIndexed { index, segment ->
-            val segmentFrame = segmentFrames[index]
-            val streamFactory = { segment.bytes.inputStream() }
-
-            segmentFrame.recycle()
-            segmentFrame.pageIndex = page.index
-            segmentFrame.mangaId = viewer.activity.viewModel.manga?.id ?: -1L
-            segmentFrame.chapterId = page.chapter.chapter.id ?: -1L
-            segmentFrame.readerPage = page
-            // The first segment represents the logical page for queue prioritization and
-            // pruning. Other segments share its page index but must not each claim to be the
-            // focused target, otherwise a single tall image floods the high-priority queue.
-            segmentFrame.controlsCurrentPageSelection = index == 0
-            segmentFrame.enhancementVariantOverride = segment.enhancementVariant
-            segmentFrame.enhancementStreamOverride = streamFactory
-            segmentFrame.suppressDefaultStatus = false
-            segmentFrame.onImageLoaded = { onSegmentImageLoaded(index, segments.size) }
-            segmentFrame.onImageLoadError = { error -> setError(error) }
-            segmentFrame.onScaleChanged = { viewer.activity.hideMenu() }
-            segmentFrame.onViewClicked = {}
-
-            segmentFrame.setImage(
-                Buffer().write(segment.bytes),
-                segment.isAnimated,
-                ReaderPageImageView.Config(
-                    zoomDuration = viewer.config.doubleTapAnimDuration,
-                    minimumScaleType = SubsamplingScaleImageView.SCALE_TYPE_FIT_WIDTH,
-                    cropBorders = viewer.config.imageCropBorders,
-                ),
-                streamFactory,
+            bindSegmentFrame(
+                segmentFrames[index],
+                page,
+                index,
+                segment,
+                cropBorders = viewer.config.imageCropBorders,
+                onLoaded = { onSegmentImageLoaded(index, segments.size) },
+                onError = ::setError,
             )
         }
 
         pendingSelectionSequence?.let { notifyPageSelected(it) }
+    }
+
+    private fun bindSegmentFrame(
+        segmentFrame: ReaderPageImageView,
+        page: ReaderPage,
+        index: Int,
+        segment: DisplaySegment,
+        cropBorders: Boolean,
+        onLoaded: () -> Unit,
+        onError: (Throwable?) -> Unit,
+    ) {
+        val streamFactory = { segment.bytes.inputStream() }
+        segmentFrame.recycle()
+        segmentFrame.pageIndex = page.index
+        segmentFrame.mangaId = viewer.activity.viewModel.manga?.id ?: -1L
+        segmentFrame.chapterId = page.chapter.chapter.id ?: -1L
+        segmentFrame.readerPage = page
+        // Only the first segment claims the logical page's enhancement focus.
+        segmentFrame.controlsCurrentPageSelection = index == 0
+        segmentFrame.enhancementVariantOverride = segment.enhancementVariant
+        segmentFrame.enhancementStreamOverride = streamFactory
+        segmentFrame.suppressDefaultStatus = false
+        segmentFrame.onImageLoaded = onLoaded
+        segmentFrame.onImageLoadError = onError
+        segmentFrame.onScaleChanged = { viewer.activity.hideMenu() }
+        segmentFrame.onViewClicked = {}
+        segmentFrame.setImage(
+            Buffer().write(segment.bytes),
+            segment.isAnimated,
+            ReaderPageImageView.Config(
+                zoomDuration = viewer.config.doubleTapAnimDuration,
+                minimumScaleType = SubsamplingScaleImageView.SCALE_TYPE_FIT_WIDTH,
+                cropBorders = cropBorders,
+            ),
+            streamFactory,
+        )
     }
 
     private fun ensureSegmentFrames(targetCount: Int) {
@@ -456,6 +630,60 @@ class WebtoonPageHolder(
         errorLayout?.let {
             frame.removeView(it.root)
             errorLayout = null
+        }
+    }
+}
+
+/** Sizes the whole page from its index while keeping views only for mounted strips. */
+private class CstrStripLayout(context: Context, val strips: List<ReaderCstrStrip>) : FrameLayout(context) {
+    private val offsets = IntArray(strips.size + 1)
+    private var offsetsWidth = -1
+
+    fun addStrip(index: Int, stripView: View) {
+        stripView.tag = index
+        addView(stripView)
+    }
+
+    fun intersectingStrips(top: Int, bottom: Int): IntRange? {
+        val firstPixel = top.coerceAtLeast(0)
+        val end = bottom.coerceAtMost(offsets.last())
+        if (firstPixel >= end) return null
+        return stripAt(firstPixel)..stripAt(end - 1)
+    }
+
+    private fun stripAt(y: Int): Int {
+        val boundary = offsets.binarySearch(y)
+        return if (boundary >= 0) boundary else -boundary - 2
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        if (width != offsetsWidth) {
+            offsetsWidth = width
+            fun scaledHeight(strip: ReaderCstrStrip) = (width.toLong() * strip.height / strip.width).coerceAtLeast(1L)
+            val total = strips.sumOf(::scaledHeight)
+            // Android stores a measured dimension in 24 bits; leave room for rounding each strip up to one pixel.
+            val bounded = total.coerceAtMost((View.MEASURED_SIZE_MASK - strips.size).toLong())
+            strips.forEachIndexed { index, strip ->
+                val height = (scaledHeight(strip) * bounded / total).coerceAtLeast(1L).toInt()
+                offsets[index + 1] = offsets[index] + height
+            }
+        }
+        val exactWidth = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY)
+        for (position in 0 until childCount) {
+            val child = getChildAt(position)
+            val index = child.tag as Int
+            val height = offsets[index + 1] - offsets[index]
+            child.measure(exactWidth, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+        }
+        setMeasuredDimension(width, offsets.last())
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        for (position in 0 until childCount) {
+            val child = getChildAt(position)
+            val index = child.tag as Int
+            child.layout(0, offsets[index], right - left, offsets[index + 1])
         }
     }
 }

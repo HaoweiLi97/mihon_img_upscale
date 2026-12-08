@@ -334,7 +334,7 @@ private fun Bitmap.encodeWebp(quality: Int): ByteArray {
 class CstrArchive(
     fileSize: Long,
     private val openStream: () -> InputStream,
-    private val openPageRange: ((offset: Long, length: Long) -> InputStream)? = null,
+    private val openRange: ((pageIndex: Int, offset: Long, length: Long) -> InputStream)? = null,
 ) {
     constructor(file: UniFile) : this(file.length(), file::openInputStream)
 
@@ -385,7 +385,11 @@ class CstrArchive(
             }
             payloadStart = metadataEnd + (cover?.size ?: 0)
             requireCstr(payloadStart < fileSize)
-            val index = input.readBuffer(indexSize)
+            val index = if (openRange != null) {
+                readAt(-1, indexOffset, indexSize.toLong()) { it.readBuffer(indexSize) }
+            } else {
+                input.readBuffer(indexSize)
+            }
             var nextChunk = 0
             pages = List(pageCount) {
                 val page = CstrPage(index.int, index.int, index.int, index.int)
@@ -438,7 +442,7 @@ class CstrArchive(
 
     /** Returns the embedded cover, or an image from the first page of older archives. */
     fun openCover(): InputStream {
-        val bytes = cover?.let(::readWebpPreview) ?: thumbnails.firstOrNull()?.let(::readWebpPreview)
+        val bytes = cover?.let { readWebpPreview(it) } ?: thumbnails.firstOrNull()?.let { readWebpPreview(it) }
         if (bytes != null) return bytes.inputStream()
 
         val first = chunks.first()
@@ -446,12 +450,12 @@ class CstrArchive(
     }
 
     fun readPreview(index: Int): Bitmap? {
-        val bytes = thumbnails.getOrNull(index)?.let(::readWebpPreview)
+        val bytes = thumbnails.getOrNull(index)?.let { readWebpPreview(it, index) }
         if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return it }
 
         val page = pages[index]
         val first = chunks[page.firstChunk]
-        val firstChunk = readImageBytes(payloadStart + first.offset, first.size)
+        val firstChunk = readImageBytes(payloadStart + first.offset, first.size, index)
         val options = BitmapFactory.Options().apply {
             val ratio = maxOf(page.width, first.height) / MAX_THUMBNAIL_DIMENSION
             inSampleSize = Integer.highestOneBit(ratio).coerceAtLeast(1)
@@ -459,8 +463,12 @@ class CstrArchive(
         return BitmapFactory.decodeByteArray(firstChunk, 0, firstChunk.size, options)
     }
 
-    private fun readWebpPreview(preview: CstrPreview): ByteArray? {
-        val bytes = readImageBytes(preview.offset, preview.size)
+    fun readEmbeddedPreview(index: Int): Bitmap? = thumbnails.getOrNull(index)?.let { thumbnail ->
+        readWebpPreview(thumbnail, index)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    }
+
+    private fun readWebpPreview(preview: CstrPreview, pageIndex: Int = -1): ByteArray? {
+        val bytes = readImageBytes(preview.offset, preview.size, pageIndex)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         return bytes.takeIf {
@@ -468,11 +476,36 @@ class CstrArchive(
         }
     }
 
-    private fun readImageBytes(offset: Long, size: Int): ByteArray =
-        DataInputStream(openStream()).use { input ->
-            input.skipFully(offset)
-            input.readBytes(size)
+    private fun readImageBytes(offset: Long, size: Int, pageIndex: Int = -1): ByteArray =
+        readAt(pageIndex, offset, size.toLong()) { it.readBytes(size) }
+
+    /** The original independently decodable images that make up a multi-strip page. */
+    fun stripHeights(index: Int): List<Int> {
+        val page = pages[index]
+        if (page.chunkCount <= 1) return emptyList()
+        return List(page.chunkCount) { chunks[page.firstChunk + it].height }
+    }
+
+    fun pageWidth(index: Int): Int = pages[index].width
+
+    fun readStrip(index: Int, strip: Int): ByteArray {
+        val page = pages[index]
+        require(strip in 0 until page.chunkCount)
+        val chunk = chunks[page.firstChunk + strip]
+        val bytes = readImageBytes(payloadStart + chunk.offset, chunk.size, index)
+        ImageDecoder.open(bytes.inputStream()).use { image ->
+            val expected = when (chunk.codec) {
+                CstrCodec.WEBP -> ImageDecoder.Format.WEBP
+                CstrCodec.AVIF -> ImageDecoder.Format.AVIF
+                CstrCodec.PNG -> ImageDecoder.Format.PNG
+                CstrCodec.JPEG -> ImageDecoder.Format.JPEG
+            }
+            requireCstr(
+                image.format == expected && image.pages == 1 && image.width == page.width && image.height == chunk.height,
+            )
         }
+        return bytes
+    }
 
     fun openPage(index: Int): InputStream = readPage(index).inputStream()
 
@@ -481,14 +514,20 @@ class CstrArchive(
         val first = chunks[page.firstChunk]
         val last = chunks[page.firstChunk + page.chunkCount - 1]
         val offset = payloadStart + first.offset
-        val range = openPageRange?.invoke(offset, last.offset + last.size - first.offset)
-        return DataInputStream(range ?: openStream()).use { input ->
-            if (range == null) input.skipFully(offset)
+        return readAt(index, offset, last.offset + last.size - first.offset) { input ->
             if (page.chunkCount == 1) {
                 input.readBytes(first.size)
             } else {
                 readChunkedPage(input, page)
             }
+        }
+    }
+
+    private inline fun <T> readAt(pageIndex: Int, offset: Long, length: Long, read: (DataInputStream) -> T): T {
+        val range = openRange?.invoke(pageIndex, offset, length)
+        return DataInputStream(range ?: openStream()).use { input ->
+            if (range == null) input.skipFully(offset)
+            read(input)
         }
     }
 

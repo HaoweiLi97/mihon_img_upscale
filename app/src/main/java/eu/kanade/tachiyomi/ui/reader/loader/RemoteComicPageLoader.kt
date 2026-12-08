@@ -12,7 +12,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
 import mihon.core.archive.ArchiveReader
-import mihon.core.archive.CstrArchive
 import mihon.core.archive.EpubReader
 import mihon.core.archive.archiveReader
 import tachiyomi.core.common.util.system.logcat
@@ -64,12 +63,14 @@ internal class RemoteComicPageLoader(
     }
 
     private suspend fun openStreamingArchive(extension: String): OpenArchive {
-        val source = BufferedRemoteArchive(book.openArchive())
+        val source = if (extension == "cstr") {
+            BufferedRemoteArchive(book.openArchive(CSTR_PREFIX_SIZE), blockSize = CSTR_PREFIX_SIZE)
+        } else {
+            BufferedRemoteArchive(book.openArchive())
+        }
         return openWith(source) {
             when (extension) {
-                "cstr" -> CstrPageLoader(cacheOriginalPages = true) {
-                    CstrArchive(source.size, source::openStream, source::openPageRange)
-                }
+                "cstr" -> CstrPageLoader(source)
                 "epub" -> {
                     val reader = ArchiveReader(source.size, ArchiveReader.StreamFormat.Zip, source::read)
                     try {
@@ -101,6 +102,11 @@ internal class RemoteComicPageLoader(
         throw error
     }
 
+    override fun onPageSelected(page: ReaderPage) {
+        val loader = synchronized(this) { opened?.loader }
+        loader?.onPageSelected(page)
+    }
+
     override fun recycle() {
         val archive = synchronized(this) {
             super.recycle()
@@ -122,5 +128,9 @@ internal class RemoteComicPageLoader(
                 resource.close()
             }
         }
+    }
+
+    private companion object {
+        const val CSTR_PREFIX_SIZE = 64 * 1024
     }
 }

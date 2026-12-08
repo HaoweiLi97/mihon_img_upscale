@@ -24,6 +24,7 @@ open class ReaderPage(
     var enhancementStream: (() -> InputStream)? = null
     var enhancementKeySuffix: String = ""
     var loadPreview: (() -> Bitmap?)? = null
+    var cstrStrips: List<ReaderCstrStrip>? = null
 
     fun isFromSamePage(other: ReaderPage): Boolean {
         return index == other.index && chapter.chapter.id == other.chapter.chapter.id
@@ -33,3 +34,5 @@ open class ReaderPage(
     @Volatile
     var downloadStream: DownloadStream? = null
 }
+
+data class ReaderCstrStrip(val width: Int, val height: Int, val open: () -> InputStream)
