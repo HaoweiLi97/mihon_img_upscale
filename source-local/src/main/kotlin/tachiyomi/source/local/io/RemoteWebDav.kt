@@ -15,6 +15,7 @@ import java.io.DataInputStream
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
@@ -37,6 +38,26 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
             ) {
                 response.close()
                 throw IOException("WebDAV file redirect from HTTPS to HTTP was blocked")
+            }
+            response
+        }
+        .build()
+
+    private val rangeClient = fileClient.newBuilder()
+        .addInterceptor { chain ->
+            val request = chain.request()
+            var response = chain.proceed(request)
+            for (backoff in RANGE_RETRY_BACKOFF_MS) {
+                if (response.code !in RETRYABLE_RANGE_CODES || chain.call().isCanceled()) break
+                response.close()
+                try {
+                    Thread.sleep(backoff)
+                } catch (error: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("WebDAV byte range retry interrupted").apply { initCause(error) }
+                }
+                if (chain.call().isCanceled()) throw IOException("WebDAV byte range request canceled")
+                response = chain.proceed(request)
             }
             response
         }
@@ -69,7 +90,7 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
         require(probeBytes > 0)
         val request = request(connection, path).header("Accept-Encoding", "identity").get().build()
         val probeEnd = probeBytes.toLong() - 1
-        val call = fileClient.newCall(request.newBuilder().header("Range", "bytes=0-$probeEnd").build())
+        val call = rangeClient.newCall(request.newBuilder().header("Range", "bytes=0-$probeEnd").build())
         return call.await().use { response ->
             val size = response.validateRange(call, start = 0, end = probeEnd)
             val prefix = ByteArray(minOf(size, probeBytes.toLong()).toInt())
@@ -105,7 +126,7 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
                 val rangeRequest = request.newBuilder().header("Range", "bytes=$start-$end").apply {
                     validator?.ifRange?.let { header("If-Range", it) }
                 }.build()
-                fileClient.newCall(rangeRequest).also(calls::add)
+                rangeClient.newCall(rangeRequest).also(calls::add)
             }
             try {
                 return call.execute().use { response ->
@@ -249,6 +270,8 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
         getElementsByTagNameNS(DAV, name).item(0)?.textContent?.trim()
 
     companion object {
+        private val RANGE_RETRY_BACKOFF_MS = longArrayOf(200, 500)
+        private val RETRYABLE_RANGE_CODES = setOf(500, 502, 503, 504)
         private const val DAV = "DAV:"
         private const val MAX_LIST_BYTES = 8 * 1024 * 1024
         private val contentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)", RegexOption.IGNORE_CASE)

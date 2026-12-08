@@ -784,6 +784,7 @@ class WebDavDownloadIntegrationTest {
             val middleStream = checkNotNull(pages[1].stream)
             val middleBytes = middle.readBytes()
             val rangesBeforeMiddle = server.fileRanges.size
+            val getsBeforeMiddle = server.fileGets.size
             val bothMiddleRangesArrived = CountDownLatch(2)
             server.beforeFileRange = {
                 bothMiddleRangesArrived.countDown()
@@ -802,6 +803,7 @@ class WebDavDownloadIntegrationTest {
             )
 
             val getsAfterMiddle = server.fileGets.size
+            assertEquals("Both ranges should succeed on their first attempt", 2, getsAfterMiddle - getsBeforeMiddle)
             assertArrayEquals(middleBytes, middleStream().use { it.readBytes() })
             assertEquals("Revisiting the page should use the cached original", getsAfterMiddle, server.fileGets.size)
             assertEquals(rangesAfterMiddle, server.fileRanges.size)

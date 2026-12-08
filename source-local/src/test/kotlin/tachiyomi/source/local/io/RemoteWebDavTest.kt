@@ -160,6 +160,41 @@ class RemoteWebDavTest {
     }
 
     @Test
+    fun `transient range failures retry exactly the requested bytes`() = runBlocking {
+        httpServer().use { dav ->
+            dav.enqueue(MockResponse.Builder().code(500).build())
+            dav.enqueue(partial("0-0/8", "a", etag = "\"version-1\""))
+            dav.enqueue(MockResponse.Builder().code(500).build())
+            dav.enqueue(partial("5-7/8", "fgh", etag = "\"version-1\""))
+
+            reader.openArchive(connection(dav.url("/dav/")), listOf("archive.cstr")).use { archive ->
+                val data = ByteArray(3)
+                assertEquals(3, archive.read(5, data, data.size))
+                assertEquals("fgh", data.decodeToString())
+            }
+
+            repeat(2) { assertEquals("bytes=0-0", dav.takeHeaders()["Range"]) }
+            repeat(2) {
+                val headers = dav.takeHeaders()
+                assertEquals("bytes=5-7", headers["Range"])
+                assertEquals("\"version-1\"", headers["If-Range"])
+            }
+        }
+    }
+
+    @Test
+    fun `persistent range failures stop after two retries`() = runBlocking {
+        httpServer().use { dav ->
+            repeat(3) { dav.enqueue(MockResponse.Builder().code(500).build()) }
+            val error = assertThrows<IOException> {
+                reader.openArchive(connection(dav.url("/dav/")), listOf("archive.cstr")).close()
+            }
+            assertEquals("WebDAV server did not return a byte range (HTTP 500)", error.message)
+            assertEquals(3, dav.requestCount)
+        }
+    }
+
+    @Test
     fun `archive opening rejects a full response to a byte range probe`() = runBlocking {
         httpServer().use { dav ->
             dav.enqueue(body("full archive"))
