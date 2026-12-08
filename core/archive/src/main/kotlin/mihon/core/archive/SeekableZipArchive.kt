@@ -62,7 +62,8 @@ private class ArchiveChannel(
         checkOpen()
         if (!dst.hasRemaining()) return 0
         if (offset >= length) return -1
-        val requested = minOf(buffer.size, dst.remaining(), (length - offset).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        val bufferSpace = minOf(buffer.size, dst.remaining()).toLong()
+        val requested = minOf(bufferSpace, length - offset).toInt()
         val count = readAt(offset, buffer, requested)
         if (count !in 1..requested) throw IOException("Remote ZIP read was truncated")
         dst.put(buffer, 0, count)
