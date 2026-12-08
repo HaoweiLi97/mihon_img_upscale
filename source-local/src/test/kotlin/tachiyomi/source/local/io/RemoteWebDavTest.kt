@@ -34,7 +34,7 @@ class RemoteWebDavTest {
 
     @Test
     fun `file reads follow a redirect to HTTPS without sending DAV credentials`() = runBlocking {
-        MockWebServer().use { dav ->
+        httpServer().use { dav ->
             httpsServer().use { content ->
                 dav.enqueue(redirect(content.tlsUrl("/page.jpg").toString()))
                 dav.enqueue(redirect(content.tlsUrl("/archive.cbz").toString()))
@@ -55,7 +55,7 @@ class RemoteWebDavTest {
 
     @Test
     fun `file reads keep DAV credentials on a same-origin redirect`() {
-        MockWebServer().use { dav ->
+        httpServer().use { dav ->
             dav.enqueue(redirect("/dav/actual.jpg"))
             dav.enqueue(body("page bytes"))
 
@@ -68,7 +68,7 @@ class RemoteWebDavTest {
     @Test
     fun `file reads do not follow a redirect from HTTPS to cleartext HTTP`() {
         httpsServer().use { dav ->
-            MockWebServer().use { content ->
+            httpServer().use { content ->
                 dav.enqueue(redirect(content.url("/page.jpg").toString()))
                 content.enqueue(body("unexpected cleartext bytes"))
 
@@ -81,6 +81,8 @@ class RemoteWebDavTest {
             }
         }
     }
+
+    private fun httpServer() = MockWebServer().apply { start(loopback, 0) }
 
     private fun httpsServer() = MockWebServer().apply {
         val certificates = HandshakeCertificates.Builder().heldCertificate(serverCertificate).build()
