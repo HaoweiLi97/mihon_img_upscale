@@ -8,6 +8,7 @@ import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
+import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,6 +35,7 @@ class ChapterLoader(
     private val canLoadAhead: () -> Boolean,
     private val manga: Manga,
     private val source: Source,
+    private val useStrips: (ReaderPage) -> Boolean = { false },
 ) {
 
     /**
@@ -110,7 +112,9 @@ class ChapterLoader(
             )
             source is LocalSource -> {
                 val localChapter = dbChapter.toSChapter()
-                source.getRemoteBook(localChapter)?.let { RemoteComicPageLoader(context, it, appScope, chapterCache) } ?: when (
+                source.getRemoteBook(localChapter)?.let {
+                    RemoteComicPageLoader(context, it, appScope, chapterCache, canLoadAhead, useStrips)
+                } ?: when (
                     val format = source.getFormat(localChapter)
                 ) {
                     is Format.Directory -> DirectoryPageLoader(format.file, LocalBook.isBook(dbChapter.url))

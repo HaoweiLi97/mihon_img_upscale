@@ -5,19 +5,28 @@ import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.cache.ChapterCache
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
 import mihon.core.archive.ArchiveReader
 import mihon.core.archive.EpubReader
 import mihon.core.archive.archiveReader
+import mihon.core.archive.epubReader
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.source.local.io.RemoteComicBook
+import tachiyomi.source.local.io.RemoteRangeUnsupportedException
 import java.io.Closeable
+import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
 internal class RemoteComicPageLoader(
@@ -25,11 +34,17 @@ internal class RemoteComicPageLoader(
     private val book: RemoteComicBook,
     private val appScope: CoroutineScope,
     private val chapterCache: ChapterCache,
+    private val canLoadAhead: () -> Boolean = { true },
+    private val useStrips: (ReaderPage) -> Boolean = { false },
 ) : PageLoader() {
     override var isLocal: Boolean = true
     private val loadMutex = Mutex()
     private var opened: OpenArchive? = null
     private var archivePages: List<ReaderPage>? = null
+
+    private data class Selection(val index: Int, val direction: Int)
+    private val selection = MutableStateFlow<Selection?>(null)
+    private var prefetchJob: Job? = null
 
     override suspend fun getPages(): List<ReaderPage> = loadMutex.withLock {
         synchronized(this) {
@@ -37,16 +52,27 @@ internal class RemoteComicPageLoader(
             archivePages?.let { return@withLock it }
         }
         if (book.directory) {
-            return@withLock book.images().mapIndexed { index, image ->
+            val pages = book.images().mapIndexed { index, image ->
                 ReaderPage(index, stream = {
                     check(!isRecycled)
                     book.openImage(image.name)
                 }).apply { status = Page.State.Ready }
             }
+            synchronized(this) {
+                check(!isRecycled)
+                startReadAhead(pages, cstr = false)
+                archivePages = pages
+            }
+            return@withLock pages
         }
 
         val archive = when (val extension = book.archiveExtension) {
-            "cstr", "cbz", "zip", "epub", "tar", "cbt" -> openStreamingArchive(extension)
+            "cstr" -> openStreamingArchive(extension)
+            "cbz", "zip", "epub", "tar", "cbt" -> try {
+                openStreamingArchive(extension)
+            } catch (_: RemoteRangeUnsupportedException) {
+                openDownloadedArchive()
+            }
             else -> openDownloadedArchive()
         }
         try {
@@ -54,6 +80,7 @@ internal class RemoteComicPageLoader(
             coroutineContext.ensureActive()
             synchronized(this) {
                 check(!isRecycled)
+                if (archive.streaming) startReadAhead(pages, archive.loader is CstrPageLoader)
                 opened = archive
                 archivePages = pages
             }
@@ -92,21 +119,83 @@ internal class RemoteComicPageLoader(
 
     private suspend fun openDownloadedArchive(): OpenArchive {
         val file = book.downloadArchive()
-        return openWith(Closeable { file.delete() }) {
-            ArchivePageLoader(checkNotNull(UniFile.fromFile(file)).archiveReader(context))
+        return openWith(Closeable { file.delete() }, streaming = false) {
+            val local = checkNotNull(UniFile.fromFile(file))
+            if (book.archiveExtension == "epub") {
+                EpubPageLoader(local.epubReader(context))
+            } else {
+                ArchivePageLoader(local.archiveReader(context))
+            }
         }
     }
 
-    private inline fun openWith(resource: Closeable, createLoader: () -> PageLoader): OpenArchive = try {
-        OpenArchive(createLoader(), resource)
+    private inline fun openWith(resource: Closeable, streaming: Boolean = true, createLoader: () -> PageLoader): OpenArchive = try {
+        OpenArchive(createLoader(), resource, streaming)
     } catch (error: Throwable) {
         runCatching(resource::close).exceptionOrNull()?.let(error::addSuppressed)
         throw error
     }
 
+    private fun startReadAhead(pages: List<ReaderPage>, cstr: Boolean) {
+        // Other archive formats and loose images have no guaranteed cross-session version.
+        val session = UUID.randomUUID()
+        val sessionKeys = mutableSetOf<String>()
+        val preload = pages.map { page ->
+            val open = checkNotNull(page.stream)
+            if (cstr) {
+                val warm: (Boolean) -> Unit = { backwards ->
+                    val strips = page.cstrStrips?.takeIf { useStrips(page) }
+                    if (strips == null) {
+                        open().close()
+                    } else {
+                        val leading = if (backwards) strips.takeLast(2).asReversed() else strips.take(2)
+                        leading.forEach { it.open().close() }
+                    }
+                }
+                warm
+            } else {
+                val key = "remote-page|$session|${page.index}"
+                val lock = Any()
+                page.stream = { synchronized(lock) { chapterCache.openCachedImage(key) ?: open() } }
+                val warm: (Boolean) -> Unit = {
+                    sessionKeys.add(key)
+                    synchronized(lock) { chapterCache.prefetchImage(key, open) }
+                }
+                warm
+            }
+        }
+        prefetchJob = appScope.launch(Dispatchers.IO) {
+            val warmed = mutableSetOf<Int>()
+            var lastDirection = 0
+            selection.filterNotNull().onCompletion { sessionKeys.forEach(chapterCache::removeCachedImage) }.collect { anchor ->
+                if (anchor.direction != lastDirection) warmed.clear()
+                lastDirection = anchor.direction
+                val ahead = if (canLoadAhead()) PAGES_AHEAD else LIMITED_PAGES_AHEAD
+                val window = (1..ahead).map { anchor.index + it * anchor.direction }.filter { it in pages.indices }
+                warmed.retainAll(window.toSet())
+                for (index in window) {
+                    if (selection.value != anchor) break
+                    if (index in warmed) continue
+                    try {
+                        runInterruptible { preload[index](anchor.direction < 0) }
+                        warmed.add(index)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        logcat(LogPriority.WARN, error) { "Failed to prefetch remote page ${index + 1}" }
+                    }
+                }
+            }
+        }
+    }
+
     override fun onPageSelected(page: ReaderPage) {
         val loader = synchronized(this) { opened?.loader }
         loader?.onPageSelected(page)
+        val last = selection.value
+        if (last?.index != page.index) {
+            selection.value = Selection(page.index, if (last != null && page.index < last.index) -1 else 1)
+        }
     }
 
     internal fun cstrLoader(): CstrPageLoader? = synchronized(this) { opened?.loader as? CstrPageLoader }
@@ -114,17 +203,19 @@ internal class RemoteComicPageLoader(
     override fun recycle() {
         val archive = synchronized(this) {
             super.recycle()
+            prefetchJob?.cancel()
             archivePages = null
             opened.also { opened = null }
         } ?: return
         appScope.launch(Dispatchers.IO) {
+            prefetchJob?.join()
             runCatching(archive::close).onFailure { error ->
                 logcat(LogPriority.WARN, error) { "Failed to close remote comic" }
             }
         }
     }
 
-    private class OpenArchive(val loader: PageLoader, private val resource: Closeable) : Closeable {
+    private class OpenArchive(val loader: PageLoader, private val resource: Closeable, val streaming: Boolean) : Closeable {
         override fun close() {
             try {
                 loader.recycle()

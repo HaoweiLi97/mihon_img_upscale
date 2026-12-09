@@ -123,7 +123,7 @@ class CloudSyncBackupTest {
             setOf("$second:7:/Manga/Old title", "$first:8:/Other")
         every { preferences.cloudChapterUploads(7, first) } returns emptyMap()
         every { preferences.cloudChapterUploads(7, second) } returns
-            mapOf(43L to CloudChapterUpload("/Manga/Old title", "Chapter 2.cbz", 512))
+            mapOf(43L to CloudChapterUpload("/Manga/Old title", "Chapter 2.cbz", 512, "c".repeat(64)))
         val records = CloudSyncBackupRecords(preferences)
         val chapters = listOf(
             Chapter.create().copy(id = 42, url = "/chapter-1"),
@@ -138,7 +138,7 @@ class CloudSyncBackupTest {
                     listOf("/chapter-2"),
                     mangaFolders = listOf("/Manga/Old title"),
                     chapterFiles = listOf(
-                        BackupCloudChapterFile("/chapter-2", "/Manga/Old title", "Chapter 2.cbz", 512),
+                        BackupCloudChapterFile("/chapter-2", "/Manga/Old title", "Chapter 2.cbz", 512, "c".repeat(64)),
                     ),
                 ),
             ),

@@ -44,24 +44,27 @@ class LocalCoverManager(
     }
 
     suspend fun findRemote(book: RemoteComicBook): UniFile? {
-        if (!book.hasCstrCover) return null
         val thumbnail = thumbnails.remoteThumbnailFile(book)
         val covers = File(context.filesDir, "local-covers")
-        val cover = File(covers, thumbnail.name)
-        if (cover.length() > 0 && cover.lastModified() >= thumbnail.lastModified()) return UniFile.fromFile(cover)
-        val source = thumbnails.load(book) ?: return cover.takeIf { it.length() > 0 }?.let(UniFile::fromFile)
+        val previous = File(covers, thumbnail.name)
+        if (!book.directory && previous.length() > 0 && previous.lastModified() >= thumbnail.lastModified()) {
+            return UniFile.fromFile(previous)
+        }
+        val source = thumbnails.load(book) ?: return previous.takeIf { it.length() > 0 }?.let(UniFile::fromFile)
+        val cover = File(covers, source.name)
+        if (cover.length() > 0 && cover.lastModified() >= source.lastModified()) return UniFile.fromFile(cover)
         try {
             covers.mkdirs()
             val temporary = File.createTempFile("cover-", ".tmp", covers)
             try {
                 source.copyTo(temporary, overwrite = true)
-                if (!temporary.renameTo(cover)) throw IOException("Unable to save remote CSTR cover")
+                if (!temporary.renameTo(cover)) throw IOException("Unable to save remote comic cover")
                 cover.setLastModified(source.lastModified())
             } finally {
                 temporary.delete()
             }
         } catch (e: IOException) {
-            logcat(throwable = e) { "Unable to keep remote CSTR cover" }
+            logcat(throwable = e) { "Unable to keep remote comic cover" }
         }
         return cover.takeIf { it.length() > 0 }?.let(UniFile::fromFile) ?: UniFile.fromFile(source)
     }

@@ -67,7 +67,7 @@ internal class OneDriveStorage(
         fileName: String,
         read: suspend (InputStream) -> T,
     ): T? = withIOContext {
-        openFile(remoteDirectory, fileName)?.use { response -> read(response.body.byteStream()) }
+        openFile(itemUrl(remoteDirectory, fileName, "content"))?.use { response -> read(response.body.byteStream()) }
     }
 
     override suspend fun remoteFileSize(remoteDirectory: String, fileName: String): Long? = withIOContext {
@@ -97,11 +97,20 @@ internal class OneDriveStorage(
             sizes
         }
 
-    override suspend fun deleteFile(directory: String, fileName: String) = withIOContext {
+    override suspend fun deleteFile(directory: String, fileName: String, expectedHash: String) = withIOContext {
         requirePathSegment(fileName)
         val item = lookup(itemUrl(directory, fileName)) ?: return@withIOContext
         check(item.isLocalFile()) { "The OneDrive item is not a file in your drive" }
-        deleteItem(item)
+        if (item.optString("eTag").isBlank()) return@withIOContext
+        val content = itemById(item.getString("id")).newBuilder().addPathSegment("content").build()
+        val hash = openFile(content)?.use { it.body.byteStream().sha256() }
+        if (hash == expectedHash) {
+            val request = Request.Builder().url(itemById(item.getString("id")))
+                .header("If-Match", item.getString("eTag")).delete().build()
+            graph(request).use { response ->
+                if (response.code !in setOf(404, 412)) response.requireSuccess("file removal")
+            }
+        }
     }
 
     override suspend fun deleteMangaCollection(directory: String) = withIOContext {
@@ -247,8 +256,8 @@ internal class OneDriveStorage(
         JSONObject(response.body.string())
     }
 
-    private suspend fun openFile(directory: String, fileName: String): Response? {
-        val request = Request.Builder().url(itemUrl(directory, fileName, "content")).build()
+    private suspend fun openFile(url: HttpUrl): Response? {
+        val request = Request.Builder().url(url).build()
         val response = graph(request)
         if (response.code == 200) return response
         val location = response.use {

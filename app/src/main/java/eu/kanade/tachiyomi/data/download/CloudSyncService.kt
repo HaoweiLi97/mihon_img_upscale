@@ -80,7 +80,7 @@ internal interface CloudStorage {
 
     /** A null listing or size requires a fallback lookup. An absent key means no matching file was listed. */
     suspend fun listRemoteFileSizes(remoteDirectory: String, fileNames: Set<String>): Map<String, Long?>?
-    suspend fun deleteFile(directory: String, fileName: String)
+    suspend fun deleteFile(directory: String, fileName: String, expectedHash: String)
     suspend fun deleteMangaCollection(directory: String)
 }
 

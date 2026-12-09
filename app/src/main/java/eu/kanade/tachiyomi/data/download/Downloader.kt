@@ -722,20 +722,21 @@ class Downloader(
             val storage = cloudSyncService.storage(target.config)
             val prefix = "${target.id}:${manga.id}:"
             val folders = downloadPreferences.remoteSyncMangaFolders().get()
-            val historical = folders.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
-            val legacyOwned = legacyOwnedCloudDirectory(manga, target)
-            val folderSuffix = cloudMangaDirectorySuffix(manga.source, manga.url)
-            // Only delete collections that belong to this work. Older title-only folders may be shared.
-            (listOf(directory) + historical).distinct().filter { folder ->
-                isInSyncDestination(folder, target) &&
-                    (folder == legacyOwned || folder.substringAfterLast('/').endsWith(folderSuffix)) &&
-                    !isRemoteMangaFolderShared(folder, target.id, prefix, folders)
-            }.forEach { storage.deleteMangaCollection(it) }
-            downloadPreferences.cloudChapterUploads(manga.id, target.id).values.filter { upload ->
-                isInSyncDestination(upload.directory, target) && isCloudArchiveName(upload.fileName) &&
-                    upload.directory != legacyOwned && !upload.directory.substringAfterLast('/').endsWith(folderSuffix) &&
+            for (upload in downloadPreferences.cloudChapterUploads(manga.id, target.id).values) {
+                val digest = upload.sha256 ?: continue
+                if (isInSyncDestination(upload.directory, target) && isCloudArchiveName(upload.fileName) &&
                     !isRemoteMangaFolderShared(upload.directory, target.id, prefix, folders)
-            }.distinctBy { it.directory to it.fileName }.forEach { storage.deleteFile(it.directory, it.fileName) }
+                ) {
+                    storage.deleteFile(upload.directory, upload.fileName, digest)
+                }
+            }
+            downloadPreferences.uploadedMetaInfoHash(manga.id, target.id)?.let { digest ->
+                folders.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }.forEach { folder ->
+                    if (isInSyncDestination(folder, target) && !isRemoteMangaFolderShared(folder, target.id, prefix, folders)) {
+                        storage.deleteFile(folder, META_INFO_FILE_NAME, digest)
+                    }
+                }
+            }
 
             withContext(NonCancellable) {
                 uploadLock.withLock {
@@ -1832,7 +1833,7 @@ class Downloader(
             }
 
             // When the page is ready, set page path, progress (just in case) and status
-            if (splitTallImages) splitTallImageIfNeeded(page, tmpDir)
+            if (splitTallImages) splitTallImageIfNeeded(file, tmpDir, filename)
 
             page.uri = file.uri
             page.progress = 100
@@ -1871,20 +1872,65 @@ class Downloader(
     ): UniFile {
         page.status = Page.State.DownloadImage
         page.progress = 0
+        val markerName = "$filename.resume.tmp"
+        val previous = tmpDir.findFile(markerName)?.let { marker ->
+            runCatching { marker.openInputStream().bufferedReader().use { JSONObject(it.readText()) } }.getOrNull()
+        }
+        var validator = previous?.optString("etag")?.takeIf { it.startsWith('"') && it.endsWith('"') }
+        var resource = previous?.optString("resource")
         return retryChapterRequest {
-            val file = tmpDir.findFile("$filename.tmp")
-                ?: tmpDir.createFile("$filename.tmp")!!
-            val existingSize = file.length()
-            val response = try {
-                source.getImage(page, existingSize)
-            } catch (e: HttpException) {
-                if (e.code != 416 || existingSize == 0L) throw e
-                file.openOutputStream().close()
-                source.getImage(page)
+            // A retry in this process already has the validator in memory.
+            tmpDir.findFile(markerName)?.let { check(it.delete()) { "Unable to clear partial image version" } }
+            val temporaryName = "$filename.tmp"
+            var file = tmpDir.findFile(temporaryName) ?: tmpDir.createFile(temporaryName)!!
+            val tag = validator
+            val offset = file.length()
+            var partial = if (tag != null && offset > 0) {
+                try {
+                    source.getDownloadImage(page, offset, tag)
+                } catch (error: HttpException) {
+                    if (error.code != 416) throw error
+                    null
+                }
+            } else null
+            var append = false
+            if (partial?.code == 206) {
+                append = Hash.sha256(partial.request.url.toString()) == resource && partial.request.header("If-Range") == tag &&
+                    validImageResume(partial, offset, checkNotNull(tag))
+                if (!append) {
+                    partial.close()
+                    partial = null
+                }
             }
-            response.use {
-                it.body.source().saveTo(file.openOutputStream(it.code == 206))
-                finalizeDownloadFile(file, tmpDir, "$filename.${getImageExtension(it, file)}")
+            (partial ?: source.getDownloadImage(page)).use { response ->
+                if (!append && response.code != 200 && !(response.code == 206 && response.request.header("Range") != null)) {
+                    throw IOException("Unexpected image response: HTTP ${response.code}")
+                }
+                if (!append && offset > 0) {
+                    validator = null
+                    check(file.delete()) { "Unable to discard partial image" }
+                    file = checkNotNull(tmpDir.createFile(temporaryName))
+                }
+                val output = file.openOutputStream(append)
+                resource = Hash.sha256(response.request.url.toString())
+                validator = response.header("ETag")?.takeIf {
+                    it.startsWith('"') && it.endsWith('"') && response.header("Content-Encoding") == null &&
+                        (append || response.code == 200 && response.request.header("Range") == null)
+                }
+                try {
+                    response.body.source().saveTo(output)
+                } catch (error: IOException) {
+                    if (validator != null && file.length() > 0) {
+                        val state = JSONObject().put("etag", validator).put("resource", resource)
+                        tmpDir.createFile(markerName)?.openOutputStream()?.bufferedWriter()?.use { it.write(state.toString()) }
+                    }
+                    throw error
+                }
+                if (append && file.length() != response.header("Content-Range")!!.substringAfter('/').toLong()) {
+                    validator = null
+                    throw EOFException("Incomplete resumed image")
+                }
+                finalizeDownloadFile(file, tmpDir, "$filename.${getImageExtension(response, file)}")
             }
         }
     }
@@ -1896,7 +1942,7 @@ class Downloader(
             } catch (error: Exception) {
                 when (error) {
                     is HttpException -> if (error.code !in TRANSIENT_CHAPTER_HTTP_CODES) throw error
-                    is EOFException, is InterruptedIOException, is SocketException, is UnknownHostException -> Unit
+                    is EOFException, is InterruptedIOException, is SocketException, is UnknownHostException, is ProtocolException -> Unit
                     else -> throw error
                 }
                 delay(2.seconds)
@@ -1939,17 +1985,10 @@ class Downloader(
         return ImageUtil.getExtensionFromMimeType(mime) { file.openInputStream() }
     }
 
-    private fun splitTallImageIfNeeded(page: Page, tmpDir: UniFile) {
-        if (!downloadPreferences.splitTallImages.get()) return
+    private fun splitTallImageIfNeeded(imageFile: UniFile, tmpDir: UniFile, filenamePrefix: String) {
+        if (!downloadPreferences.splitTallImages.get() || imageFile.name.orEmpty().startsWith("${filenamePrefix}__")) return
 
         try {
-            val filenamePrefix = "%03d".format(Locale.ENGLISH, page.number)
-            val imageFile = tmpDir.listFiles()?.firstOrNull { it.name.orEmpty().startsWith(filenamePrefix) }
-                ?: error(context.stringResource(MR.strings.download_notifier_split_page_not_found, page.number))
-
-            // If the original page was previously split, then skip
-            if (imageFile.name.orEmpty().startsWith("${filenamePrefix}__")) return
-
             ImageUtil.splitTallImage(tmpDir, imageFile, filenamePrefix)
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "Failed to split downloaded image" }
@@ -2197,12 +2236,17 @@ class Downloader(
     private suspend fun cloudRemoteDirectory(download: Download, cloudSync: CloudSyncTarget): String =
         cloudRemoteDirectory(download.manga, cloudSync)
 
-    private suspend fun cloudRemoteDirectory(manga: Manga, cloudSync: CloudSyncTarget): String =
-        combineRemotePath(
-            cloudSync.destination,
-            provider.getMangaCategoryDirName(manga, downloadPreferences.remoteSyncCategories().get()),
-            provider.getMangaDirName(manga.title),
-        )
+    private suspend fun cloudRemoteDirectory(manga: Manga, cloudSync: CloudSyncTarget): String {
+        val category = provider.getMangaCategoryDirName(manga, downloadPreferences.remoteSyncCategories().get())
+        val title = provider.getMangaDirName(manga.title)
+        val plain = combineRemotePath(cloudSync.destination, category, title)
+        val folders = downloadPreferences.remoteSyncMangaFolders().get()
+        val prefix = "${cloudSync.id}:${manga.id}:"
+        val alternate = categorizedCloudMangaDirectory(cloudSync.destination, category, title, manga.source, manga.url)
+        return if (isRemoteMangaFolderShared(plain, cloudSync.id, prefix, folders) ||
+            ("$prefix$alternate" in folders && "$prefix$plain" !in folders)
+        ) alternate else plain
+    }
 
     private suspend fun previousCategorizedCloudDirectory(manga: Manga, cloudSync: CloudSyncTarget): String =
         categorizedCloudMangaDirectory(
@@ -2379,6 +2423,8 @@ class Downloader(
     ) {
         val target = cloudSyncTargetOrNull()?.takeIf { it.id == task.record.targetId } ?: return
         val directory = cloudRemoteDirectory(task.download.manga, target)
+        // Reserve under uploadLock before starting a worker so simultaneous first uploads get distinct paths.
+        downloadPreferences.markRemoteSyncMangaFolder(task.record.mangaId, target.id, directory)
         val previous = task.record
         if (previous.remoteDirectory != directory) {
             val migrated = previous.copy(remoteDirectory = directory)
@@ -2501,6 +2547,7 @@ class Downloader(
         val target = cloudSyncTargetOrNull()?.takeIf { it.id == record.targetId }
         var file: UniFile? = null
         var failure: Exception? = null
+        var chapterDigest: String? = null
         var attempted = false
         var uploaded = false
         try {
@@ -2522,6 +2569,7 @@ class Downloader(
             file = UniFile.fromUri(context, record.fileUri.toUri())?.takeIf { it.isFile }
                 ?: error("Local upload file is unavailable: ${record.fileName}")
             val uploadFile = file
+            if (record.isChapter) chapterDigest = uploadFile.sha256()
             val storage = cloudSyncService.storage(config)
             uploaded = storage.uploadFile(
                 record.remoteDirectory,
@@ -2550,7 +2598,7 @@ class Downloader(
                         target == currentTarget && canUpload(task, currentTarget?.id)
                     ) {
                         try {
-                            finishCloudUpload(task, file, uploaded, failure, now)
+                            finishCloudUpload(task, file, uploaded, failure, chapterDigest, now)
                         } catch (error: Exception) {
                             task.updateRecord(task.record.copy(paused = true, failed = true))
                             reportCloudUploadError(task.download, error)
@@ -2570,6 +2618,7 @@ class Downloader(
         file: UniFile?,
         uploaded: Boolean,
         failure: Exception?,
+        chapterDigest: String?,
         now: () -> Long,
     ) {
         val record = task.record
@@ -2602,6 +2651,7 @@ class Downloader(
                     record.remoteDirectory,
                     record.fileName,
                     file?.length()?.takeIf { it > 0 },
+                    chapterDigest,
                 ),
             )
             downloadPreferences.markChaptersUploadedToCloud(listOf(record.chapterId), record.targetId)
@@ -2916,6 +2966,15 @@ class Downloader(
 // Arbitrary minimum required space to start a download: 200 MB
 private const val MIN_DISK_SPACE = 200L * 1024 * 1024
 
+internal fun validImageResume(response: Response, offset: Long, validator: String): Boolean {
+    if (response.code != 206 || response.header("ETag") != validator || response.header("Content-Encoding") != null) {
+        return false
+    }
+    val range = response.header("Content-Range") ?: return false
+    val total = range.substringAfter('/').toLongOrNull() ?: return false
+    return total > offset && range == "bytes $offset-${total - 1}/$total"
+}
+
 private fun combineRemotePath(vararg parts: String): String {
     return normalizePath(parts.joinToString("/") { it.trim('/') })
 }
@@ -2948,15 +3007,15 @@ internal fun cloudRemoteDirectoryPath(
     return combineRemotePath(destination, parentDirName, mangaDirName)
 }
 
-internal fun UniFile.sha256(): String {
+internal fun UniFile.sha256(): String = openInputStream().use { it.sha256() }
+
+internal fun InputStream.sha256(): String {
     val digest = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-    openInputStream().use { input ->
-        while (true) {
-            val read = input.read(buffer)
-            if (read == -1) break
-            digest.update(buffer, 0, read)
-        }
+    while (true) {
+        val count = read(buffer)
+        if (count == -1) break
+        digest.update(buffer, 0, count)
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
 }

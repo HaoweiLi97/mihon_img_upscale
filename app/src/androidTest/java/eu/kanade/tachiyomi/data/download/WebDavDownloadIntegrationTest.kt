@@ -792,8 +792,35 @@ class WebDavDownloadIntegrationTest {
     }
 
     @Test
+    fun occupiedTitleFolderUsesStableAlternateForUploads() = runBlocking {
+        downloads.saveCloudSyncWebDavConnection(server.url, "user", "pass")
+        downloads.cloudSyncDestination().set("/target")
+        downloads.remoteSyncCategories().set(setOf("8"))
+        downloads.chapterArchiveFormat().set(ChapterArchiveFormat.CSTR)
+        val target = checkNotNull(downloads.cloudSyncTargetId())
+        val fixture = createDownloader()
+        val first = chapters.first()
+        val result = fixture.downloader.queueChaptersForCloudSync(manga, listOf(first), autoStart = false)
+        assertEquals(1, result.downloadsQueued)
+        assertTrue(fixture.downloader.start())
+        await { fixture.downloader.uploadQueueState.value.isNotEmpty() }
+        val store = DownloadStore(context, sourceManager, graph.json, GetManga(mangaRepo), GetChapter(chapterRepo))
+        val plain = store.restoreUploads().first().first.remoteDirectory
+        downloads.markRemoteSyncMangaFolder(manga.id + 1, target, plain)
+        awaitCloudUploads(fixture.downloader) { downloads.isChapterUploadedToCloud(first.id, target) }
+        val upload = downloads.cloudChapterUploads(manga.id, target).getValue(first.id)
+        val alternate = categorizedCloudMangaDirectory(
+            "/target", plain.substringAfter("/target/").substringBeforeLast('/'), plain.substringAfterLast('/'),
+            manga.source, manga.url,
+        )
+        assertEquals(alternate, upload.directory)
+        assertTrue(server.files.keys.none { URI(it).path.startsWith("$plain/") })
+        assertEquals(64, checkNotNull(upload.sha256).length)
+    }
+
+    @Test
     fun localComicsUseOnlyTheCstrHeaderAndCoverForRemoteThumbnails() = runBlocking {
-        val image = File(root, "cover.png").apply { writeBytes(comicPng(24, 32)) }
+        val image = File(root, "cover.png").apply { writeBytes(comicPng(1200, 1800)) }
         val archive = File(root, "cover-fixture.cstr").apply { createNewFile() }
         writeCstrArchive(
             root,
@@ -806,6 +833,7 @@ class WebDavDownloadIntegrationTest {
         val descriptor = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val offset = descriptor.getLong(32).toInt()
         val length = descriptor.getInt(40)
+        assertTrue(length in 1..192 * 1024)
         server.files["/reading/cover-fixture.cstr"] = bytes
 
         val coverContext = object : ContextWrapper(context) {
@@ -841,10 +869,11 @@ class WebDavDownloadIntegrationTest {
             releaseCover.countDown()
         }
         val thumbnail = checkNotNull(pendingCover.await())
+        assertEquals(File(coverContext.cacheDir, "local-thumbnails"), thumbnail.parentFile)
         val bitmap = checkNotNull(BitmapFactory.decodeFile(thumbnail.path))
         try {
-            assertEquals(24, bitmap.width)
-            assertEquals(32, bitmap.height)
+            assertEquals(966, bitmap.width)
+            assertEquals(1450, bitmap.height)
         } finally {
             bitmap.recycle()
         }
@@ -859,6 +888,136 @@ class WebDavDownloadIntegrationTest {
         assertTrue(thumbnail.delete())
         assertEquals(details.thumbnail_url, source.getMangaDetails(SManga.create().apply { this.url = url }).thumbnail_url)
         assertEquals(3, server.fileGets.size)
+    }
+
+    @Test
+    fun remoteDirectoryKeepsPrefetchingBeyondTheInitialWindow() = runBlocking {
+        val files = (0 until 24).map { "page-$it.png" }
+        val bytes = comicPng(4, 6)
+        files.forEach { server.files["/reading/$it"] = bytes }
+        server.directoryListing = files.joinToString(
+            prefix = """<d:multistatus xmlns:d="DAV:">""",
+            postfix = "</d:multistatus>",
+        ) { "<d:response><d:href>/reading/$it</d:href><d:propstat><d:prop><d:resourcetype/></d:prop>" +
+            "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>" }
+        val library = RemoteComicLibrary(context, storage)
+        val connection = checkNotNull(
+            RemoteComicConnection.create(RemoteComicProtocol.WebDav, "${server.url}/reading/", "user", "pass"),
+        )
+        library.save(connection)
+        val book = checkNotNull(library.resolve(library.bookUrl(connection, emptyList(), true)))
+        val loader = RemoteComicPageLoader(context, book, this, graph.chapterCache, canLoadAhead = { false })
+        try {
+            val pages = loader.getPages()
+            for (index in 0..12) {
+                loader.onPageSelected(pages[index])
+                await { "/reading/${files[index + 4]}" in server.fileGets }
+                assertFalse("/reading/${files[index + 5]}" in server.fileGets)
+                assertArrayEquals(bytes, checkNotNull(pages[index + 1].stream)().use { it.readBytes() })
+                assertEquals(1, server.fileGets.count { it == "/reading/${files[index + 1]}" })
+            }
+            loader.onPageSelected(pages.last())
+            loader.onPageSelected(pages[22])
+            await { "/reading/${files[18]}" in server.fileGets }
+        } finally {
+            loader.recycle()
+        }
+    }
+
+    @Test
+    fun remoteCstrCachesUpcomingPagesBeforeTheyAreSelected() = runBlocking {
+        val image = File(root, "one.png").apply { writeBytes(comicPng(4, 6)) }
+        val file = File(root, "pages.cstr").apply { createNewFile() }
+        writeCstrArchive(
+            root, checkNotNull(UniFile.fromFile(file)), List(20) { checkNotNull(UniFile.fromFile(image)) },
+            JSONObject(), null,
+        )
+        val bytes = file.readBytes()
+        server.files["/reading/pages.cstr"] = bytes
+        server.rangeEtag = "\"${java.util.UUID.randomUUID()}\""
+        val library = RemoteComicLibrary(context, storage)
+        val connection = checkNotNull(
+            RemoteComicConnection.create(RemoteComicProtocol.WebDav, "${server.url}/reading/", "user", "pass"),
+        )
+        library.save(connection)
+        val url = library.bookUrl(connection, listOf("pages.cstr"), false)
+        val loader = RemoteComicPageLoader(context, checkNotNull(library.resolve(url)), this, graph.chapterCache)
+        fun cached(index: Int) = graph.chapterCache.isImageInCache("remote-cstr-v1|$url|${bytes.size}|${server.rangeEtag}|$index|-1")
+        try {
+            val pages = loader.getPages()
+            loader.onPageSelected(pages.first())
+            await { cached(8) }
+            assertFalse(cached(9))
+            for (index in 1..9) {
+                loader.onPageSelected(pages[index])
+                await { cached(index + 8) }
+            }
+            val requests = server.fileGets.size
+            assertArrayEquals(image.readBytes(), checkNotNull(pages[17].stream)().use { it.readBytes() })
+            assertEquals(requests, server.fileGets.size)
+        } finally {
+            loader.recycle()
+        }
+    }
+
+    @Test
+    fun remoteFolderPrefersExplicitCoverAndFallsBackToFirstVolume() = runBlocking {
+        val cover = comicPng(7, 9)
+        val page = comicPng(4, 6)
+        val archivePath = "/reading/Series/Vol%201.cbz"
+        val folderCoverPath = "/reading/Series/folder.png"
+        server.files[archivePath] = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                zip.putNextEntry(ZipEntry("1.png"))
+                zip.write(page)
+            }
+        }.toByteArray()
+        server.files[folderCoverPath] = cover
+        fun listing(vararg paths: String) = paths.joinToString(
+            prefix = """<d:multistatus xmlns:d="DAV:">""",
+            postfix = "</d:multistatus>",
+        ) {
+            "<d:response><d:href>$it</d:href><d:propstat><d:prop><d:resourcetype/></d:prop>" +
+                "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+        }
+        val coverContext = object : ContextWrapper(context) {
+            override fun getCacheDir(): File = root
+            override fun getFilesDir(): File = root
+        }
+        val library = RemoteComicLibrary(coverContext, storage)
+        val connection = checkNotNull(
+            RemoteComicConnection.create(RemoteComicProtocol.WebDav, "${server.url}/reading/", "user", "pass"),
+        )
+        library.save(connection)
+        val book = checkNotNull(library.resolve(library.bookUrl(connection, listOf("Series"), true)))
+        val thumbnails = LocalThumbnailLoader(coverContext)
+        val imageUrl = library.bookUrl(connection, listOf("Series", "folder.png"), false)
+        val coverImage = checkNotNull(library.resolveThumbnail(imageUrl))
+        val volume = checkNotNull(library.resolve(library.bookUrl(connection, listOf("Series", "Vol 1.cbz"), false)))
+        assertNull(library.resolve(imageUrl))
+        server.directoryListing = listing(archivePath, folderCoverPath)
+        val thumbnail = checkNotNull(thumbnails.load(book))
+        assertEquals(thumbnail, thumbnails.load(coverImage))
+        assertEquals(listOf(folderCoverPath), server.fileGets.toList())
+        assertTrue(thumbnail.delete())
+        server.fileGets.clear()
+        server.directoryListing = listing(archivePath)
+        val inherited = checkNotNull(thumbnails.load(book))
+        assertTrue(server.fileGets.all { it == archivePath })
+        assertTrue(server.fileRanges.isNotEmpty())
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(inherited.path, bounds)
+        assertEquals(4, bounds.outWidth)
+        assertEquals(6, bounds.outHeight)
+        val requests = server.fileGets.toList()
+        assertEquals(inherited, thumbnails.load(volume))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also(scopes::add)
+        val fileSystem = LocalSourceFileSystem(StorageManager(scope, coverContext, storage), storage, coverContext, library)
+        val covers = LocalCoverManager(coverContext, fileSystem, thumbnails)
+        val folderCover = checkNotNull(covers.findRemote(book))
+        val volumeCover = checkNotNull(covers.findRemote(volume))
+        assertEquals(folderCover.uri, volumeCover.uri)
+        assertEquals(requests, server.fileGets.toList())
     }
 
     @Test
@@ -979,6 +1138,31 @@ class WebDavDownloadIntegrationTest {
             assertArrayEquals(last, checkNotNull(pages.last().stream)().use { it.readBytes() })
             assertArrayEquals(first, checkNotNull(pages.first().stream)().use { it.readBytes() })
             assertPartialArchiveReads(path, archive.size.toLong())
+        } finally {
+            loader.recycle()
+        }
+    }
+
+    @Test
+    fun localCbzOpensWhenWebDavIgnoresRange() = runBlocking {
+        val image = comicPng(4, 6)
+        server.files["/reading/book.cbz"] = ByteArrayOutputStream().apply {
+            ZipOutputStream(this).use { zip ->
+                zip.putNextEntry(ZipEntry("1.png"))
+                zip.write(image)
+            }
+        }.toByteArray()
+        server.ignoreRange = true
+        val library = RemoteComicLibrary(context, storage)
+        val connection = checkNotNull(
+            RemoteComicConnection.create(RemoteComicProtocol.WebDav, "${server.url}/reading/", "user", "pass"),
+        )
+        library.save(connection)
+        val book = checkNotNull(library.resolve(library.bookUrl(connection, listOf("book.cbz"), false)))
+        val loader = RemoteComicPageLoader(context, book, this, graph.chapterCache)
+        try {
+            assertArrayEquals(image, checkNotNull(loader.getPages().single().stream)().use { it.readBytes() })
+            assertEquals(2, server.fileGets.size)
         } finally {
             loader.recycle()
         }
@@ -1202,6 +1386,8 @@ class WebDavDownloadIntegrationTest {
         assertTrue(fixture.sync.currentRules().pausedCategories.isEmpty())
         assertTrue(fixture.sync.statuses(downloader.queueState, downloader.uploadQueueState).first().isEmpty())
 
+        val replacement = bytes.copyOf().apply { this[lastIndex] = (last() + 1).toByte() }
+        server.files[remoteChapterTwo] = replacement
         val remoteFolder = remoteChapterTwo.substringBeforeLast('/') + "/"
         server.files["${remoteFolder}nested/extra.cbz"] = byteArrayOf(1, 2)
         server.files["/target/another-manga/keep.cbz"] = byteArrayOf(3)
@@ -1214,12 +1400,14 @@ class WebDavDownloadIntegrationTest {
         assertEquals(
             setOf(
                 conflictingAlias,
+                remoteChapterTwo,
                 "${remoteFolder}nested/extra.cbz",
                 "/target/another-manga/keep.cbz",
                 "/target/legacy-shared/keep.cbz",
             ),
             server.files.keys,
         )
+        assertArrayEquals(replacement, server.files[remoteChapterTwo])
         assertTrue(chapters.none { downloads.isChapterUploadedToCloud(it.id, target) })
     }
 
@@ -1522,6 +1710,64 @@ class WebDavDownloadIntegrationTest {
         assertTrue(fixture.downloader.start(retryFailed = true))
         await { fixture.downloader.queueState.value.isEmpty() && !fixture.downloader.isRunning }
         assertEquals(1, server.images.get())
+    }
+
+    @Test
+    fun thousandPageChapterSplitsTheFourDigitPageFile() = runBlocking {
+        val tall = comicPng(16, 16000)
+        source.pagesPerChapter = 1000
+        downloads.splitTallImages.set(true)
+        downloads.chapterArchiveFormat().set(ChapterArchiveFormat.NONE)
+        server.imageReply = { socket, _ ->
+            socket.getOutputStream().apply {
+                write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${tall.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                write(tall)
+                flush()
+            }
+        }
+        val fixture = createDownloader()
+        fixture.downloader.queueChapters(manga, listOf(chapters.first()), autoStart = false)
+        assertTrue(fixture.downloader.start())
+        try {
+            await { root.walkTopDown().any { it.name == "0001__002.jpg" && it.length() > 0 } }
+            assertFalse(root.walkTopDown().any { it.name == "001__001.jpg" })
+        } finally {
+            fixture.downloader.stop()
+        }
+    }
+
+    @Test
+    fun wrongResumeRangeRestartsOnlyThatImage() = runBlocking {
+        val original = largeComicPng()
+        val replacement = comicPng(4, 6)
+        val requests = AtomicInteger()
+        server.imageReply = { socket, headers ->
+            val output = socket.getOutputStream()
+            val attempt = requests.incrementAndGet()
+            when (attempt) {
+                1 -> {
+                    output.write("HTTP/1.1 200 OK\r\nContent-Length: ${original.size}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n".toByteArray())
+                    output.write(original, 0, 32768)
+                }
+                2 -> {
+                    check(headers["range"]?.startsWith("bytes=") == true && headers["if-range"] == "\"v1\"")
+                    output.write("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-0/1\r\nETag: \"v1\"\r\nContent-Length: 1\r\nConnection: close\r\n\r\nx".toByteArray())
+                }
+                else -> {
+                    check("range" !in headers)
+                    output.write("HTTP/1.1 200 OK\r\nContent-Length: ${replacement.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    output.write(replacement)
+                }
+            }
+            output.flush()
+        }
+        downloads.chapterArchiveFormat().set(ChapterArchiveFormat.NONE)
+        val fixture = createDownloader()
+        fixture.downloader.queueChapters(manga, listOf(chapters.first()), autoStart = false)
+        assertTrue(fixture.downloader.start())
+        await { fixture.downloader.queueState.value.isEmpty() && !fixture.downloader.isRunning }
+        assertEquals(3, requests.get())
+        assertArrayEquals(replacement, root.walkTopDown().single { it.name == "001.png" }.readBytes())
     }
 
     @Test
@@ -2578,6 +2824,7 @@ private class DavTestServer : AutoCloseable {
                 blocked.started.countDown()
                 blocked.release.await()
             }
+            imageReply?.let { it(socket, headers); return }
             if (rejectImages) {
                 respond(socket, 503)
                 return
@@ -2713,8 +2960,11 @@ private class DavTestServer : AutoCloseable {
         }
     }
 
+    @Volatile var imageReply: ((Socket, Map<String, String>) -> Unit)? = null
+    @Volatile var ignoreRange = false
+
     private fun respondFile(socket: Socket, bytes: ByteArray, range: String?) {
-        if (range == null) {
+        if (range == null || ignoreRange) {
             respond(socket, 200, bytes)
             return
         }

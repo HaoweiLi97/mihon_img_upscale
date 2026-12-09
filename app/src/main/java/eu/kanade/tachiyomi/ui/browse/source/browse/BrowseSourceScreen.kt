@@ -57,7 +57,6 @@ import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.ui.browse.extension.details.SourcePreferencesScreen
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
-import eu.kanade.tachiyomi.ui.browse.source.local.LocalBrowserScreen
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
 import eu.kanade.tachiyomi.ui.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.webview.WebViewScreen
@@ -99,11 +98,6 @@ data class BrowseSourceScreen(
 
     @Composable
     override fun Content() {
-        if (sourceId == LocalSource.ID) {
-            // LocalSource implements Source directly and has its own filesystem browser.
-            LocalBrowserScreen().Content()
-            return
-        }
         val viewModel =
             assistedMetroViewModel<BrowseSourceViewModel, BrowseSourceViewModel.Factory> {
                 create(sourceId = sourceId, listingQuery = listingQuery)

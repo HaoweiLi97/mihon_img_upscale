@@ -263,13 +263,9 @@ class WebtoonPageHolder(
 
         val page = page ?: return
         val strips = page.cstrStrips
-        if (!strips.isNullOrEmpty() && !viewer.config.imageCropBorders) {
-            val needsWholePageTransform = strips.first().width.toLong() > strips.sumOf { it.height.toLong() } &&
-                (viewer.config.dualPageRotateToFit || viewer.config.dualPageSplit)
-            if (!needsWholePageTransform) {
-                bindCstrStrips(page, strips)
-                return
-            }
+        if (strips != null && viewer.config.usesStrips(page)) {
+            bindCstrStrips(page, strips)
+            return
         }
         val streamFn = page.stream ?: return
 

@@ -353,6 +353,28 @@ class OneDriveStorageIntegrationTest {
     }
 
     @Test
+    fun deletesOnlyMatchingChapterContentAtTheVerifiedVersion() = runBlocking {
+        var deletes = 0
+        val remote = OneDriveStorage("drive-a", api = client { request ->
+            when {
+                request.url.encodedPath.endsWith("root:/Books/chapter.cbz") ->
+                    response(request, 200, """{"id":"chapter","file":{},"eTag":"version"}""")
+                request.url.encodedPath.endsWith("items/chapter/content") -> response(request, 200, "original")
+                request.method == "DELETE" -> {
+                    assertEquals("version", request.header("If-Match"))
+                    deletes++
+                    response(request, 204)
+                }
+                else -> error("Unexpected request: $request")
+            }
+        }) { "token" }
+        remote.deleteFile("/Books", "chapter.cbz", "replaced".byteInputStream().sha256())
+        assertEquals(0, deletes)
+        remote.deleteFile("/Books", "chapter.cbz", "original".byteInputStream().sha256())
+        assertEquals(1, deletes)
+    }
+
+    @Test
     fun removesOnlyTheFolderResolvedInTheActiveDrive() = runBlocking {
         val remote = OneDriveStorage(
             "drive-a",

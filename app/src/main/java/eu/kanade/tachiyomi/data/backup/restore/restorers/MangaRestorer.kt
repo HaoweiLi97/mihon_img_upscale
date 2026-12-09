@@ -117,7 +117,7 @@ class MangaRestorer(
                         manga.id,
                         chapterId,
                         state.targetId,
-                        CloudChapterUpload(file.directory, file.fileName, file.size?.takeIf { it > 0 }),
+                        CloudChapterUpload(file.directory, file.fileName, file.size?.takeIf { it > 0 }, file.sha256),
                     )
                 }
             }

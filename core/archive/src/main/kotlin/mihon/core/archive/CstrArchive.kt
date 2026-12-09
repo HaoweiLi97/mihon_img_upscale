@@ -39,6 +39,8 @@ private const val MAX_CHUNK_PIXELS = 32 * 1024 * 1024
 private const val WEBP_MAX_DIMENSION = 16383
 private const val WEBP_QUALITY = 85
 private const val THUMBNAIL_QUALITY = 72
+private const val COVER_MAX_WIDTH = 1024
+private const val COVER_MAX_BYTES = 192 * 1024
 private val MAGIC = byteArrayOf(0x43, 0x53, 0x54, 0x52)
 
 private data class CstrPage(val width: Int, val height: Int, val firstChunk: Int, val chunkCount: Int)
@@ -262,7 +264,7 @@ private suspend fun encodeCstrImage(
 
 @Suppress("DEPRECATION")
 private fun encodeCover(width: Int, height: Int, decoder: BitmapRegionDecoder?, bitmap: Bitmap?): EncodedPreview {
-    val scale = minOf(1.0, 640.0 / width, 909.0 / height)
+    val scale = minOf(1.0, COVER_MAX_WIDTH.toDouble() / width, CstrArchive.COVER_MAX_HEIGHT.toDouble() / height)
     var targetWidth = (width * scale).toInt().coerceAtLeast(1)
     var targetHeight = (height * scale).toInt().coerceAtLeast(1)
     val source = if (decoder != null) {
@@ -281,7 +283,7 @@ private fun encodeCover(width: Int, height: Int, decoder: BitmapRegionDecoder?, 
             } finally {
                 if (resized !== source) resized.recycle()
             }
-            if (bytes.size <= 128 * 1024) return EncodedPreview(targetWidth, targetHeight, bytes)
+            if (bytes.size <= COVER_MAX_BYTES) return EncodedPreview(targetWidth, targetHeight, bytes)
             val shrink = minOf(
                 (targetWidth * 3 / 4).coerceAtLeast(1).toDouble() / width,
                 (targetHeight * 3 / 4).coerceAtLeast(1).toDouble() / height,
@@ -557,6 +559,7 @@ class CstrArchive(
     }
     companion object {
         const val COVER_HEADER_BYTES = HEADER_SIZE + COVER_DESCRIPTOR_SIZE
+        const val COVER_MAX_HEIGHT = 1450
 
         /** Reads an embedded cover without loading the page index unless a fallback is needed. */
         fun openRemoteCover(fileSize: Long, read: (offset: Long, length: Int) -> ByteArray): InputStream {

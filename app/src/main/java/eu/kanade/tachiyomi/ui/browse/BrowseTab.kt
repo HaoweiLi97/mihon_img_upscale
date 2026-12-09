@@ -20,6 +20,7 @@ import eu.kanade.tachiyomi.ui.browse.extension.ExtensionsViewModel
 import eu.kanade.tachiyomi.ui.browse.extension.extensionsTab
 import eu.kanade.tachiyomi.ui.browse.migration.sources.migrateSourceTab
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
+import eu.kanade.tachiyomi.ui.browse.source.local.filesTab
 import eu.kanade.tachiyomi.ui.browse.source.sourcesTab
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import kotlinx.coroutines.channels.BufferOverflow
@@ -54,6 +55,8 @@ data object BrowseTab : Tab {
         switchToExtensionTabChannel.trySend(Unit)
     }
 
+    private enum class BrowsePage { Sources, Files, Extensions, Migrate }
+
     @Composable
     override fun Content() {
         val context = LocalContext.current
@@ -62,13 +65,13 @@ data object BrowseTab : Tab {
         val extensionsViewModel = metroViewModel<ExtensionsViewModel>()
         val extensionsSearchQuery by extensionsViewModel.searchQuery.collectAsStateWithLifecycle()
 
+        val state = rememberPagerState { BrowsePage.entries.size }
         val tabs = listOf(
             sourcesTab(),
+            filesTab(active = state.settledPage == BrowsePage.Files.ordinal),
             extensionsTab(extensionsViewModel),
             migrateSourceTab(),
         )
-
-        val state = rememberPagerState { tabs.size }
 
         TabbedScreen(
             titleRes = MR.strings.browse,
@@ -79,7 +82,7 @@ data object BrowseTab : Tab {
         )
         LaunchedEffect(Unit) {
             switchToExtensionTabChannel.receiveAsFlow()
-                .collectLatest { state.scrollToPage(1) }
+                .collectLatest { state.scrollToPage(BrowsePage.Extensions.ordinal) }
         }
 
         LaunchedEffect(Unit) {

@@ -1,5 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="local_browser_directory_timeout">讀取資料夾逾時。可以重新整理，或返回上一層。</string>
+    <string name="local_browser_hint">輕點資料夾以瀏覽，輕點漫畫以閱讀。長按漫畫可加入書櫃，長按資料夾可收藏位置。</string>
+    <string name="local_browser_details">詳細資料</string>
+    <string name="local_browser_unfavorite_folder">取消收藏資料夾</string>
+    <string name="local_browser_favorite_folder">收藏資料夾</string>
+    <string name="local_browser_favorite_folders">收藏</string>
+    <string name="local_browser_favorites_empty">長按資料夾即可收藏。</string>
+    <string name="local_browser_favorite_unavailable">%1$s 無法使用</string>
+    <string name="local_browser_settings">檔案瀏覽設定</string>
+    <string name="local_browser_files">檔案</string>
     <string name="categories">類別</string>
     <string name="manga">藏書</string>
     <string name="chapters">章節</string>
@@ -1031,8 +1041,8 @@
     <string name="library_filter_synced">已同步</string>
     <string name="remote_sync_cover_cloud_only">僅雲端</string>
     <string name="remote_sync_cover_local_copy">已同步，本機有副本</string>
-    <string name="remote_sync_delete_folder">同時刪除雲端上可確認歸屬的漫畫資料夾</string>
-    <string name="remote_sync_delete_success">已從書櫃移除，並清理雲端上可確認歸屬的資料夾。</string>
+    <string name="remote_sync_delete_folder">同時刪除與上傳紀錄相符的雲端檔案</string>
+    <string name="remote_sync_delete_success">已從書櫃移除。雲端已變更或無法核驗的檔案已保留。</string>
     <string name="remote_sync_delete_failed_count">有 %1$d 部漫畫未能完成刪除。</string>
     <string name="cloud_sync_upload_conflict">遠端已有同名檔案時</string>
     <string name="cloud_sync_upload_conflict_skip">略過上傳</string>

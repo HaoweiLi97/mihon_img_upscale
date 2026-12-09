@@ -19,6 +19,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.model.Chapter
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 
 /**
  * Class used to create chapter cache
@@ -144,6 +145,28 @@ class ChapterCache(
         // Get file from md5 key.
         val imageName = DiskUtil.hashKeyForDisk(imageUrl) + ".0"
         return File(diskCache.directory, imageName)
+    }
+
+    internal fun openCachedImage(key: String): InputStream? = try {
+        // Each snapshot contains a single stream, owned by the caller.
+        diskCache.get(DiskUtil.hashKeyForDisk(key))?.getInputStream(0)
+    } catch (_: IOException) {
+        null
+    }
+
+    internal fun removeCachedImage(key: String) {
+        removeFileFromCache(DiskUtil.hashKeyForDisk(key))
+    }
+
+    internal fun prefetchImage(key: String, open: () -> InputStream) {
+        if (openCachedImage(key)?.use { true } == true) return
+        val editor = diskCache.edit(DiskUtil.hashKeyForDisk(key)) ?: return
+        try {
+            open().use { input -> editor.newOutputStream(0).use { output -> input.copyTo(output) } }
+            editor.commit()
+        } finally {
+            editor.abortUnlessCommitted()
+        }
     }
 
     internal fun readImageBytes(key: String): ByteArray? = try {

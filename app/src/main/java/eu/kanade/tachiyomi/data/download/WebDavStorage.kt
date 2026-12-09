@@ -336,16 +336,22 @@ internal class WebDavStorage(
         }
     }
 
-    override suspend fun deleteFile(directory: String, fileName: String) = withIOContext {
-        val existing = lookupUploadDestination(directory, fileName) ?: return@withIOContext
-        val request = Request.Builder()
-            .url(config.resolveUrl(directory, fileName))
+    override suspend fun deleteFile(directory: String, fileName: String, expectedHash: String) = withIOContext {
+        val etag = lookupUploadDestination(directory, fileName)?.etag ?: return@withIOContext
+        if (!etag.startsWith('"') || !etag.endsWith('"')) return@withIOContext
+        val version = Request.Builder().url(config.resolveUrl(directory, fileName))
             .headers(config.authHeaders())
-            .apply { existing.etag?.let { header("If-Match", it) } }
-            .delete()
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("If-Match", etag)
             .build()
+        client.newCall(version).await().use { response ->
+            if (response.code in setOf(404, 410, 412)) return@withIOContext
+            check(response.code == 200) { "WebDAV file verification failed: HTTP ${response.code}" }
+            if (response.body.byteStream().sha256() != expectedHash) return@withIOContext
+        }
+        val request = version.newBuilder().delete().build()
         uploadClient.newCall(request).await().use { response ->
-            check(response.code in setOf(200, 204, 404)) { "WebDAV file delete failed: HTTP ${response.code}" }
+            check(response.code in setOf(200, 204, 404, 410, 412)) { "WebDAV file delete failed: HTTP ${response.code}" }
         }
     }
 

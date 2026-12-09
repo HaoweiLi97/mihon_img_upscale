@@ -409,6 +409,16 @@ abstract class HttpSource : CatalogueSource {
             .awaitSuccess()
     }
 
+    suspend fun getDownloadImage(page: Page, offset: Long = 0L, ifRange: String? = null): Response {
+        val original = imageRequest(page)
+        if (original.header("Range") != null) return client.newCachelessCallWithProgress(original, page).awaitSuccess()
+        val request = original.newBuilder().apply {
+            header("Accept-Encoding", "identity")
+            if (ifRange != null) header("If-Range", ifRange)
+        }.build()
+        return client.newCachelessCallWithProgress(request, page, offset).awaitSuccess()
+    }
+
     /**
      * Returns the request for getting the source image. Override only if it's needed to override
      * the url, send different headers or request method like POST.

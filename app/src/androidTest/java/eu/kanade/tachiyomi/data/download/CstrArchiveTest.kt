@@ -195,7 +195,7 @@ class CstrArchiveTest {
             val coverOffset = 48 + header.getInt(24) + header.getInt(28)
             assertEquals(coverOffset.toLong(), header.getLong(32))
             val coverSize = header.getInt(40)
-            assertTrue(coverSize in 1..128 * 1024)
+            assertTrue(coverSize in 1..192 * 1024)
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, coverOffset, coverSize, options)
             assertEquals("image/webp", options.outMimeType)

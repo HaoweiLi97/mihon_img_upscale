@@ -74,7 +74,11 @@ class RemoteComicLibrary(private val context: Context, private val preferences: 
             .apply { path.forEach(::appendPath) }
             .build().toString()
 
-    fun resolve(url: String): RemoteComicBook? {
+    fun resolve(url: String): RemoteComicBook? = resolve(url, allowImage = false)
+
+    fun resolveThumbnail(url: String): RemoteComicBook? = resolve(url, allowImage = true)
+
+    private fun resolve(url: String, allowImage: Boolean): RemoteComicBook? {
         if (!LocalBook.isRemoteBook(url)) return null
         val uri = Uri.parse(url)
         val protocol = RemoteComicProtocol.entries.firstOrNull { it.id == uri.authority } ?: return null
@@ -88,7 +92,8 @@ class RemoteComicLibrary(private val context: Context, private val preferences: 
         }
         val path = parts.drop(2)
         if (!path.all(::isRemotePathComponent)) return null
-        if (!directory && !LocalBook.isComicName(path.lastOrNull().orEmpty())) return null
+        val name = path.lastOrNull().orEmpty()
+        if (!directory && !LocalBook.isComicName(name) && !(allowImage && LocalBook.isImageName(name))) return null
         return RemoteComicBook(this, connection, path, directory)
     }
 
@@ -168,17 +173,38 @@ class RemoteComicBook internal constructor(
 
     val archiveExtension: String get() = path.lastOrNull()?.substringAfterLast('.', "")?.lowercase().orEmpty()
     val hasCstrCover: Boolean get() = !directory && archiveExtension == "cstr"
+    internal val image: Boolean get() = !directory && LocalBook.isImageName(path.last())
 
-    suspend fun images(): List<RemoteComicEntry> = library.list(connection, path).filter { it.image }
+    companion object {
+        fun supportsThumbnail(name: String): Boolean =
+            name.substringAfterLast('.', "").lowercase() in thumbnailExtensions
+
+        private val thumbnailExtensions = setOf("cstr", "cbz", "zip", "epub", "tar", "cbt")
+    }
+
+    suspend fun entries(): List<RemoteComicEntry> {
+        require(directory)
+        return library.list(connection, path)
+    }
+
+    suspend fun images(): List<RemoteComicEntry> = entries().filter { it.image }
+
+    internal fun child(entry: RemoteComicEntry): RemoteComicBook =
+        RemoteComicBook(library, connection, path + entry.name, entry.directory)
 
     fun openImage(name: String): InputStream {
         require(directory && isRemotePathComponent(name) && LocalBook.isImageName(name))
         return library.openImage(connection, path + name)
     }
 
-    suspend fun openArchive(probeBytes: Int = 1): RemoteArchiveSource {
+    internal fun openImage(): InputStream {
+        require(image)
+        return library.openImage(connection, path)
+    }
+
+    suspend fun openArchive(probeBytes: Int = 1, cover: Boolean = false): RemoteArchiveSource {
         require(!directory)
-        return library.openArchive(connection, path, probeBytes)
+        return library.openArchive(connection, path, probeBytes, cover)
     }
 
     suspend fun openCstrCover(): InputStream = withContext(Dispatchers.IO) {

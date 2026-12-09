@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="local_browser_settings">Local comic settings</string>
+    <string name="local_browser_details">Details</string>
+    <string name="local_browser_unfavorite_folder">Remove folder from favorites</string>
+    <string name="local_browser_favorite_folder">Favorite folder</string>
+    <string name="local_browser_favorite_folders">Favorites</string>
+    <string name="local_browser_favorites_empty">Long-press a folder to add it here.</string>
+    <string name="local_browser_favorite_unavailable">%1$s is unavailable</string>
+    <string name="local_browser_files">Files</string>
+    <string name="local_browser_settings">File browser settings</string>
     <string name="local_browser_directory">Comic directory</string>
     <string name="local_browser_default_directory">Default: Mihon storage / local</string>
     <string name="local_browser_use_default">Use default directory</string>
@@ -21,7 +28,7 @@
     <string name="local_browser_remote_connection_error">Cannot open the server directory. Check the address, credentials, and access permissions.</string>
     <string name="local_browser_remote_directory_error">Cannot list this folder. Check the connection and the folder’s access permissions.</string>
     <string name="local_browser_remote_disconnected">This comic’s connection is unavailable. Check your local comic settings.</string>
-    <string name="local_browser_hint">Tap a folder to browse. Tap an image to read all images in that folder, starting at that image. Long-press a file for details and to add it to your library. Changing this directory does not move files.</string>
+    <string name="local_browser_hint">Tap a folder to browse or a comic to read. Long-press a comic to add it to your library, or a folder to save its location.</string>
     <string name="local_browser_refresh">Refresh directory</string>
     <string name="local_browser_root">Root directory</string>
     <string name="local_browser_search">Search this directory…</string>
@@ -35,6 +42,7 @@
     <string name="local_browser_empty">No supported comics or images in this directory.</string>
     <string name="local_browser_no_results">No matching files or folders.</string>
     <string name="local_browser_directory_error">Cannot access this directory. It may have moved, or its access permission may have expired. Select the directory again in settings.</string>
+    <string name="local_browser_directory_timeout">The directory took too long to respond. Try refreshing or going back.</string>
     <string name="local_browser_open_error">Cannot open this comic. Check that the file is readable and contains supported images.</string>
     <string name="app_name" translatable="false">Mihon Upscale</string>
 
@@ -1303,8 +1311,8 @@
     <string name="library_filter_synced">Synced</string>
     <string name="remote_sync_cover_cloud_only">Online only</string>
     <string name="remote_sync_cover_local_copy">Synced with a local copy</string>
-    <string name="remote_sync_delete_folder">Also delete cloud folders confirmed to belong to this manga</string>
-    <string name="remote_sync_delete_success">Removed from the library. Any confirmed cloud folders were deleted.</string>
+    <string name="remote_sync_delete_folder">Also delete cloud files that match the upload record</string>
+    <string name="remote_sync_delete_success">Removed from the library. Changed or unverifiable cloud files were kept.</string>
     <string name="remote_sync_delete_failed_count">Could not finish removing %1$d manga.</string>
     <string name="cloud_sync_upload_conflict">When a cloud file already exists</string>
     <string name="cloud_sync_upload_conflict_skip">Skip upload</string>

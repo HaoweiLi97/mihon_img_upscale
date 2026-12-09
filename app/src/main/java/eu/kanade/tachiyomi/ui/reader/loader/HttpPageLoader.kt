@@ -264,7 +264,7 @@ internal class HttpPageLoader(
     }
 }
 
-private const val LIMITED_PAGES_AHEAD = 4
-private const val PAGES_AHEAD = 8
+internal const val LIMITED_PAGES_AHEAD = 4
+internal const val PAGES_AHEAD = 8
 private const val PAGES_BEHIND = 2
 private const val CONCURRENT_PRELOADS = 2

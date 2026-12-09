@@ -18,6 +18,7 @@ data class BackupCloudChapterFile(
     @ProtoNumber(2) val directory: String,
     @ProtoNumber(3) val fileName: String,
     @ProtoNumber(4) val size: Long? = null,
+    @ProtoNumber(5) val sha256: String? = null,
 )
 
 internal val cloudSyncTargetPattern = Regex("[a-f0-9]{64}")

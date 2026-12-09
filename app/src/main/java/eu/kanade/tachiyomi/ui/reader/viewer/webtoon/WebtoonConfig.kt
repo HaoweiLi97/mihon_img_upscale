@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import android.app.Application
 import android.content.res.Configuration
+import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerConfig
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation
@@ -52,6 +53,12 @@ class WebtoonConfig(
         private set
 
     var doubleTapZoomChangedListener: ((Boolean) -> Unit)? = null
+
+    fun usesStrips(page: ReaderPage): Boolean {
+        val strips = page.cstrStrips ?: return false
+        return strips.isNotEmpty() && !imageCropBorders && (!(dualPageRotateToFit || dualPageSplit) ||
+            strips.first().width.toLong() <= strips.sumOf { it.height.toLong() })
+    }
 
     val theme = readerPreferences.readerTheme.get()
 

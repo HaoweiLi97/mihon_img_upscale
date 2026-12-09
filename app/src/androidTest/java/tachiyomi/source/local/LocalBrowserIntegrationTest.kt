@@ -1,9 +1,18 @@
 package tachiyomi.source.local
 
+import android.content.ContentProvider
+import android.content.ContentResolver
+import android.content.ContentValues
+import android.content.ContextWrapper
+import android.content.pm.ProviderInfo
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract.Document
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.hippo.unifile.UniFile
@@ -22,6 +31,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +43,7 @@ import tachiyomi.source.local.image.LocalCoverManager
 import tachiyomi.source.local.image.LocalThumbnailLoader
 import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalBook
+import tachiyomi.source.local.io.LocalBrowserFiles
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.io.RemoteComicLibrary
 import java.io.ByteArrayOutputStream
@@ -118,7 +129,7 @@ class LocalBrowserIntegrationTest {
     @Test
     fun imagesArchivesAndFoldersHaveSampledCachedThumbnails() {
         val folder = File(workspace, "Series").apply { mkdirs() }
-        File(folder, "2.PNG").writeBytes(png(Color.BLUE))
+        val firstImage = File(folder, "2.PNG").apply { writeBytes(png(Color.BLUE)) }
         File(folder, "10.png").writeBytes(png(Color.RED))
         val packed = archive(
             File(workspace, "漫画.CBZ"),
@@ -131,6 +142,7 @@ class LocalBrowserIntegrationTest {
         val folderThumbnail = thumbnails.load(uni(folder))!!
         val cached = thumbnails.load(uni(folder))!!
         assertEquals(folderThumbnail.path, cached.path)
+        assertEquals(folderThumbnail, thumbnails.load(uni(firstImage)))
         assertBlue(coverColor(packed))
         assertBlue(coverColor(uni(folder)))
         val large = File(workspace, "large.png").apply { writeBytes(png(Color.GREEN, 2048, 3072)) }
@@ -160,6 +172,86 @@ class LocalBrowserIntegrationTest {
             ),
         )
         assertBlue(coverColor(epub))
+    }
+
+    @Test
+    fun selectedTreeListsAllMetadataWithOneProviderQuery() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        val authority = "mihon.test.local-files"
+        val root = Uri.parse("content://$authority/tree/root/document/root")
+        var queries = 0
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor {
+                queries++
+                assertEquals(root.buildUpon().appendPath("children").build(), uri)
+                val columns = checkNotNull(projection)
+                return MatrixCursor(columns).apply {
+                    for (index in 2000 downTo 1) {
+                        newRow()
+                            .add(Document.COLUMN_DOCUMENT_ID, "page-$index")
+                            .add(Document.COLUMN_DISPLAY_NAME, "Page $index.png")
+                            .add(Document.COLUMN_MIME_TYPE, "image/png")
+                            .add(Document.COLUMN_LAST_MODIFIED, index.toLong())
+                            .add(Document.COLUMN_SIZE, 500)
+                    }
+                    newRow()
+                        .add(Document.COLUMN_DOCUMENT_ID, "series")
+                        .add(Document.COLUMN_DISPLAY_NAME, "Series")
+                        .add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
+                    newRow()
+                        .add(Document.COLUMN_DOCUMENT_ID, "hidden")
+                        .add(Document.COLUMN_DISPLAY_NAME, ".hidden.png")
+                        .add(Document.COLUMN_MIME_TYPE, "image/png")
+                }
+            }
+
+            override fun getType(uri: Uri): Nothing = error("Unexpected type lookup")
+            override fun insert(uri: Uri, values: ContentValues?): Nothing = error("Unexpected insert")
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Nothing =
+                error("Unexpected delete")
+
+            override fun update(
+                uri: Uri,
+                values: ContentValues?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+            ): Nothing = error("Unexpected update")
+        }
+        provider.attachInfo(context, ProviderInfo().apply { this.authority = authority })
+        val content = object : ContextWrapper(context) {
+            private val resolver = ContentResolver.wrap(provider)
+            override fun getContentResolver() = resolver
+        }
+        val entries = LocalBrowserFiles(content).list(root)
+        assertEquals(1, queries)
+        assertEquals(2001, entries.size)
+        assertTrue(entries.first().directory)
+        assertEquals("Page 2.png", entries[2].name)
+        assertEquals(2L, entries[2].modified)
+        assertEquals(500L, entries[2].size)
+        assertEquals("page-2", entries[2].uri.lastPathSegment)
+    }
+
+    @Test
+    fun legacyLocalSourceListsSeriesFromMihonStorage() = runBlocking {
+        val custom = File(workspace, "device-files").apply { mkdirs() }
+        File(custom, "Files only").mkdir()
+        preferences.localComicDirectory.set(Uri.fromFile(custom).toString())
+        val series = File(workspace, "local/Legacy series").apply { mkdirs() }
+        archive(File(series, "Chapter 1.cbz"), mapOf("001.png" to png(Color.BLUE)))
+        val results = source.getPopularManga(1).mangas
+        assertEquals(listOf("Legacy series"), results.map { it.url })
+        val chapters = source.getChapterList(results.single())
+        assertEquals(listOf("Legacy series/Chapter 1.cbz"), chapters.map { it.url })
+        assertTrue(source.getFormat(chapters.single()) is Format.Archive)
     }
 
     @Test

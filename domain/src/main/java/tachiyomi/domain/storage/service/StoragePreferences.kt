@@ -29,5 +29,6 @@ class StoragePreferences(
     val localComicWebDav = preferenceStore.getString(Preference.appStateKey("local_comic_webdav"), "")
     val localComicSmb = preferenceStore.getString(Preference.appStateKey("local_comic_smb"), "")
     val localBrowserColumns = preferenceStore.getInt("local_browser_columns", 0)
+    val localBrowserFolders = preferenceStore.getStringSet(Preference.appStateKey("local_browser_folders"), emptySet())
     val localBrowserSort = preferenceStore.getInt("local_browser_sort", 0)
 }

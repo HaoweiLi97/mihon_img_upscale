@@ -178,9 +178,10 @@ class DownloadPreferences(
                 val parts = entry.split(':', limit = 3)
                 if (parts.size != 3) return@mapNotNull null
                 val chapterId = parts[0].toLongOrNull() ?: return@mapNotNull null
-                val size = parts[1].toLongOrNull()?.takeIf { it > 0 }
+                val digest = parts[1].substringAfter(',', "").takeIf { it.length == 64 }
+                val size = parts[1].substringBefore(',').toLongOrNull()?.takeIf { it > 0 }
                 val path = parts[2]
-                chapterId to CloudChapterUpload(path.substringBeforeLast('/'), path.substringAfterLast('/'), size)
+                chapterId to CloudChapterUpload(path.substringBeforeLast('/'), path.substringAfterLast('/'), size, digest)
             }
             .toMap()
     }
@@ -189,7 +190,8 @@ class DownloadPreferences(
     fun recordCloudChapterUpload(mangaId: Long, chapterId: Long, targetId: String, upload: CloudChapterUpload) {
         val prefix = "$chapterId:"
         val preference = cloudChapterUploadPreference(mangaId, targetId)
-        val entry = "$prefix${upload.size ?: 0}:${upload.directory.trimEnd('/')}/${upload.fileName}"
+        val version = upload.sha256?.let { ",$it" }.orEmpty()
+        val entry = "$prefix${upload.size ?: 0}$version:${upload.directory.trimEnd('/')}/${upload.fileName}"
         val uploads = preference.get()
         if (entry !in uploads) preference.set(uploads.filterNot { it.startsWith(prefix) }.toSet() + entry)
     }
@@ -298,4 +300,4 @@ class DownloadPreferences(
     }
 }
 
-data class CloudChapterUpload(val directory: String, val fileName: String, val size: Long?)
+data class CloudChapterUpload(val directory: String, val fileName: String, val size: Long?, val sha256: String? = null)

@@ -42,7 +42,7 @@ internal class CloudSyncBackupRecords(private val preferences: DownloadPreferenc
                 mangaFolders = folders.filter { it.first == target }.map { it.second },
                 chapterFiles = uploadedChapters.mapNotNull { chapter ->
                     uploadedFiles[chapter.id]?.let { upload ->
-                        BackupCloudChapterFile(chapter.url, upload.directory, upload.fileName, upload.size)
+                        BackupCloudChapterFile(chapter.url, upload.directory, upload.fileName, upload.size, upload.sha256)
                     }
                 },
             )

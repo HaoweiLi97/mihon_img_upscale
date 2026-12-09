@@ -36,7 +36,7 @@ Select OneDrive or WebDAV in **Settings → Remote sync → Cloud storage**, the
 
 - Cloud sync stores chapter files. Choose library categories to download and upload their chapters automatically, or start a manual sync from a manga or chapter. Ordinary downloads outside the selected categories stay on the device.
 - On a new device, restore your Mihon backup to bring across your library, categories, and reading progress. Install the corresponding source extensions and connect to the same cloud account and destination for the chapter files.
-- New cloud folders are identified by source and manga and stay in place when you change local categories. The app keeps legacy folders with ambiguous ownership. Review those folders in cloud storage before removing them.
+- New uploads use category and manga folders. When two titles resolve to the same folder, subsequent works receive a stable suffix. Removing a synced manga deletes files whose contents and versions can be verified. Replaced files and unverifiable legacy files stay in cloud storage.
 
 ## Image enhancement
 

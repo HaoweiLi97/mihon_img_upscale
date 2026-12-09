@@ -1,6 +1,9 @@
 package tachiyomi.source.local.io
 
 import java.io.Closeable
+import java.io.IOException
+
+class RemoteRangeUnsupportedException : IOException("WebDAV server did not return a byte range (HTTP 200)")
 
 /** A session for reading an archive at arbitrary byte offsets. */
 interface RemoteArchiveSource : Closeable {

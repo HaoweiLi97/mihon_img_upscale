@@ -4,7 +4,7 @@ In **Settings → Remote sync → Cloud storage**, select **OneDrive**. Tap **On
 
 Select library categories for automatic chapter downloads and uploads. With no categories selected, ordinary downloads stay on the device, and manual sync is still available. After changing the WebDAV URL or username, select a destination for the new connection.
 
-To move to another device, restore a Mihon backup for the library, categories, and reading progress. Install the source extensions and connect to the same cloud account and destination for chapter files. New cloud folders are shared independently of local category names. Review same-named folders from older versions in cloud storage before deleting any files.
+To move to another device, restore a Mihon backup for the library, categories, and reading progress. Install the source extensions and connect to the same cloud account and destination for chapter files. New uploads use category and manga folders. A stable suffix distinguishes works that share a folder name. The backup includes recorded chapter paths and available content hashes.
 
 ## Microsoft Entra registration for custom builds
 

@@ -92,6 +92,10 @@ internal class RemoteWebDav(clientBuilder: OkHttpClient.Builder = OkHttpClient.B
         val probeEnd = probeBytes.toLong() - 1
         val call = rangeClient.newCall(request.newBuilder().header("Range", "bytes=0-$probeEnd").build())
         return call.await().use { response ->
+            if (response.code == 200) {
+                call.cancel()
+                throw RemoteRangeUnsupportedException()
+            }
             val size = response.validateRange(call, start = 0, end = probeEnd)
             val prefix = ByteArray(minOf(size, probeBytes.toLong()).toInt())
             response.readRange(call, prefix, prefix.size)
