@@ -12,6 +12,16 @@ The format is a modified version of [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased]
 
+## [v1.3.24] - 2026-12-08
+
+### Added
+- Browse and read remote comics over WebDAV and SMB. The reader fetches upcoming pages as you read and caches recent pages.
+- Save chapters as CSTR archives with embedded covers, page previews and metadata.
+
+### Improved
+- Organize cloud uploads by library category and retry chapter downloads after temporary network failures.
+- Keep enhanced page transitions stable when zooming or replacing a reader view (#32).
+
 ## [v1.3.24-beta.4] - 2026-11-25
 
 ### Changed
