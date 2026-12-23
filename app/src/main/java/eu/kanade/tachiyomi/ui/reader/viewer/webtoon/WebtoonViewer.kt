@@ -75,6 +75,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
      * Currently active item. It can be a chapter page or a chapter transition.
      */
     private var currentPage: Any? = null
+    private var focusedPage: ReaderPage? = null
     private var pageSelectionSequence = 0
 
     private val threshold: Int by lazy { readerPreferences.readerHideThreshold.get().threshold }
@@ -212,12 +213,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
     private fun onPageSelected(page: ReaderPage, allowPreload: Boolean) {
         val pages = page.chapter.pages ?: return
         logcat { "onPageSelected: ${page.number}/${pages.size}" }
-        ReaderPageImageView.currentGlobalPageIndex = page.index
-        ImageEnhancer.reprioritizeAround(page.index, page.enhancementKeySuffix)
         activity.onPageSelected(page)
-        pageSelectionSequence++
-        dispatchPageSelectedToHolder(page, pageSelectionSequence)
-        preloadNextLogicalPageLeadingSegment(page)
 
         // Preload next chapter once we're within the last 5 pages of the current chapter
         val inPreloadRange = pages.size - page.number < 5
@@ -267,7 +263,7 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         val position = adapter.items.indexOf(page)
         if (position != -1) {
             layoutManager.scrollToPositionWithOffset(position, 0)
-            if (findActiveItemPosition() == NO_POSITION) {
+            if (layoutManager.findLastEndVisibleItemPosition() == NO_POSITION) {
                 onScrolled(pos = position)
             }
         } else {
@@ -276,15 +272,30 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
     }
 
     fun onScrolled(pos: Int? = null) {
-        val position = pos ?: findActiveItemPosition()
+        val position = pos ?: layoutManager.findLastEndVisibleItemPosition()
         val item = adapter.items.getOrNull(position)
         val allowPreload = checkAllowPreload(item as? ReaderPage)
         if (item != null && currentPage != item) {
+            val prev = (currentPage as? ReaderPage)?.takeIf { pos == null && it.chapter == adapter.currentChapter }
+            val last = prev?.chapter?.pages?.lastOrNull()
+            if (last != null && prev != last && adapter.items.indexOf(last) in 0 until position) {
+                activity.onPageSelected(last)
+            }
             currentPage = item
             when (item) {
                 is ReaderPage -> onPageSelected(item, allowPreload)
                 is ChapterTransition -> onTransitionSelected(item)
             }
+        }
+        val focusPos = pos ?: findActiveItemPosition()
+        val focusPage = adapter.items.getOrNull(focusPos) as? ReaderPage ?: item as? ReaderPage
+        if (focusPage != null && focusedPage != focusPage) {
+            focusedPage = focusPage
+            ReaderPageImageView.currentGlobalPageIndex = focusPage.index
+            ImageEnhancer.reprioritizeAround(focusPage.index, focusPage.enhancementKeySuffix)
+            pageSelectionSequence++
+            dispatchPageSelectedToHolder(focusPage, pageSelectionSequence)
+            preloadNextLogicalPageLeadingSegment(focusPage)
         }
         for (child in recycler.children) {
             (recycler.getChildViewHolder(child) as? WebtoonPageHolder)?.updateCstrStripViewport()
