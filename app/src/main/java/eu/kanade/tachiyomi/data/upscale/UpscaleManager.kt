@@ -61,6 +61,11 @@ class UpscaleManager(
     /** Emits after a chapter is rewritten or restored, so chapter lists can refresh. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    /** Notifies observers that original backups were changed on disk outside an upscale job. */
+    fun notifyOriginalsChanged() {
+        _changes.tryEmit(Unit)
+    }
+
     data class Progress(
         val chapterIndex: Int,
         val chapterTotal: Int,

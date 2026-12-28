@@ -1328,4 +1328,22 @@
     <string name="upscale_dialog_title">Choose enhancement method</string>
     <string name="upscale_dialog_recommended">Recommended</string>
     <string name="upscale_chapter_label">Enhanced</string>
+    <string name="storage_explorer">Storage explorer</string>
+    <string name="storage_explorer_pref_subtitle">Manage downloads and upscale originals on disk</string>
+    <string name="storage_explorer_downloads">Downloads</string>
+    <string name="storage_explorer_originals">Upscale originals</string>
+    <string name="storage_explorer_total">Total: %1$s</string>
+    <string name="storage_explorer_chapters">Chapters: %1$d</string>
+    <string name="storage_explorer_temp_tag">Temp</string>
+    <string name="storage_explorer_leftover_tag">Leftover</string>
+    <string name="storage_explorer_not_in_library">Not in library</string>
+    <string name="storage_explorer_leftovers">%1$d leftovers</string>
+    <string name="storage_explorer_temp_count">%1$d temp</string>
+    <string name="storage_explorer_delete_title">Delete %1$s?</string>
+    <string name="storage_explorer_delete_desc">Removes the files from storage. Chapter read status and upscaled markers are not changed.</string>
+    <string name="storage_explorer_delete_all_temp">Delete all temp folders (%1$d)</string>
+    <string name="storage_explorer_delete_all_temp_confirm">Delete %1$d temp folders?</string>
+    <string name="storage_explorer_calculating">Calculating size…</string>
+    <string name="storage_explorer_loading">Loading…</string>
+    <string name="storage_explorer_empty">Nothing here</string>
 </resources>
