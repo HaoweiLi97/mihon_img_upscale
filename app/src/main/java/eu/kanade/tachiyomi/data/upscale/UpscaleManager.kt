@@ -1,0 +1,377 @@
+package eu.kanade.tachiyomi.data.upscale
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import com.hippo.unifile.UniFile
+import dev.zacsweers.metro.AppScope
+import dev.zacsweers.metro.Inject
+import dev.zacsweers.metro.SingleIn
+import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.download.Downloader
+import eu.kanade.tachiyomi.data.download.finalizeDownloadFile
+import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.util.waifu2x.BatchImageUpscaler
+import eu.kanade.tachiyomi.util.waifu2x.ImageEnhancementCache
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import mihon.core.archive.ZipWriter
+import mihon.core.archive.archiveReader
+import tachiyomi.core.common.util.system.logcat
+import tachiyomi.domain.chapter.interactor.GetChapter
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.manga.interactor.GetManga
+import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.storage.service.StorageManager
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+
+/**
+ * Batch upscales downloaded chapters in place using the reader's image enhancement model.
+ *
+ * Works on the two download layouts: a chapter directory of image files and a chapter `.cbz`
+ * archive. The original is backed up under `<storage>/upscale-originals/` before the first page is
+ * overwritten, and the rewritten chapter carries [UPSCALE_MARKER_NAME] so the reader skips its
+ * on-the-fly enhancement for it.
+ */
+@Inject
+@SingleIn(AppScope::class)
+class UpscaleManager(
+    private val context: Context,
+    private val downloadProvider: DownloadProvider,
+    private val storageManager: StorageManager,
+    private val getManga: GetManga,
+    private val getChapter: GetChapter,
+    private val sourceManager: SourceManager,
+    private val preferences: ReaderPreferences,
+) {
+
+    data class Progress(
+        val chapterIndex: Int,
+        val chapterTotal: Int,
+        val chapterName: String,
+        val pageIndex: Int,
+        val pageTotal: Int,
+    )
+
+    sealed interface Outcome {
+        data object Upscaled : Outcome
+        data object AlreadyUpscaled : Outcome
+        data object NotDownloaded : Outcome
+        data object Unsupported : Outcome
+        data class Skipped(val reason: String) : Outcome
+        data class Failed(val message: String) : Outcome
+    }
+
+    suspend fun upscaleChapters(
+        mangaId: Long,
+        chapterIds: List<Long>,
+        onProgress: suspend (Progress) -> Unit = {},
+    ): Map<Long, Outcome> {
+        val manga = getManga.await(mangaId) ?: return emptyMap()
+        val source = sourceManager.getOrStub(manga.source)
+        val chapters = chapterIds.distinct().mapNotNull { getChapter.await(it) }
+        val outcomes = linkedMapOf<Long, Outcome>()
+        chapters.forEachIndexed { index, chapter ->
+            currentCoroutineContext().ensureActive()
+            onProgress(Progress(index, chapters.size, chapter.name, 0, 0))
+            val outcome = try {
+                upscaleChapter(manga, source, chapter) { pageIndex, pageTotal ->
+                    onProgress(Progress(index, chapters.size, chapter.name, pageIndex + 1, pageTotal))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e) { "UpscaleManager: failed to upscale ${chapter.name}" }
+                Outcome.Failed(e.message ?: e.javaClass.simpleName)
+            }
+            outcomes[chapter.id] = outcome
+        }
+        return outcomes
+    }
+
+    suspend fun upscaleChapter(
+        manga: Manga,
+        source: Source,
+        chapter: Chapter,
+        onPage: suspend (Int, Int) -> Unit = { _, _ -> },
+    ): Outcome = withContext(Dispatchers.IO) {
+        val entry = downloadProvider.findChapterDir(chapter, manga, source)
+            ?: return@withContext Outcome.NotDownloaded
+        val backupDir = originalsDirectoryFor(manga, source)
+            ?: return@withContext Outcome.Failed("no backup directory")
+        when {
+            entry.isDirectory -> upscaleDirectory(entry, backupDir, chapter, onPage)
+            entry.isFile && entry.name.orEmpty().endsWith(".cbz", ignoreCase = true) ->
+                upscaleCbz(entry, backupDir, chapter, onPage)
+            entry.isFile && entry.name.orEmpty().endsWith(".cstr", ignoreCase = true) -> Outcome.Unsupported
+            else -> Outcome.Unsupported
+        }
+    }
+
+    private suspend fun originalsDirectoryFor(manga: Manga, source: Source): UniFile? {
+        val root = storageManager.getUpscaleOriginalsDirectory() ?: return null
+        val sourceName = downloadProvider.getSourceDirName(source)
+        val mangaName = downloadProvider.getMangaDirName(manga.title)
+        return root.createDirectory(sourceName)?.createDirectory(mangaName)
+    }
+
+    private suspend fun upscaleDirectory(
+        entry: UniFile,
+        backupDir: UniFile,
+        chapter: Chapter,
+        onPage: suspend (Int, Int) -> Unit,
+    ): Outcome {
+        if (entry.findFile(UPSCALE_MARKER_NAME) != null) return Outcome.AlreadyUpscaled
+        val files = entry.listFiles().orEmpty()
+            .filter { it.isFile && isUpscaleSourceImage(it.name.orEmpty()) }
+            .sortedBy { it.name }
+        if (files.isEmpty()) return Outcome.Skipped("no images")
+
+        val backup = ensureDirectoryBackup(entry, backupDir)
+            ?: return Outcome.Failed("backup failed")
+        var upscaledAny = false
+        try {
+            files.forEachIndexed { index, file ->
+                currentCoroutineContext().ensureActive()
+                onPage(index, files.size)
+                val sourceName = file.name.orEmpty()
+                val bytes = file.openInputStream().use { it.readBytes() }
+                val rewritten = upscalePageBytes(bytes, sourceName, index)
+                if (rewritten != null) {
+                    replaceFile(entry, file, rewritten)
+                    upscaledAny = true
+                }
+            }
+        } catch (e: CancellationException) {
+            restoreEntry(entry, backup)
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "UpscaleManager: directory upscale failed for ${chapter.name}" }
+            restoreEntry(entry, backup)
+            return Outcome.Failed(e.message ?: e.javaClass.simpleName)
+        }
+        if (!upscaledAny) return Outcome.Skipped("no pages upscaled")
+
+        writeMarker(entry)
+        clearEnhancementCache(chapter)
+        return Outcome.Upscaled
+    }
+
+    private suspend fun upscaleCbz(
+        entry: UniFile,
+        backupDir: UniFile,
+        chapter: Chapter,
+        onPage: suspend (Int, Int) -> Unit,
+    ): Outcome {
+        val name = entry.name.orEmpty()
+        val parent = entry.parentFile ?: return Outcome.Failed("no parent directory")
+        val backup = ensureFileBackup(entry, backupDir) ?: return Outcome.Failed("backup failed")
+
+        val tempName = name + Downloader.TMP_DIR_SUFFIX
+        parent.findFile(tempName)?.delete()
+        val temp = parent.createFile(tempName) ?: return Outcome.Failed("could not create temp archive")
+        try {
+            val outcome = entry.archiveReader(context).use { reader ->
+                val entryNames = reader.useEntries { sequence ->
+                    sequence.filter { it.isFile }.map { it.name }.toList()
+                }
+                if (entryNames.any { it == UPSCALE_MARKER_NAME }) return@use Outcome.AlreadyUpscaled
+                val pageTotal = entryNames.count(::isUpscaleSourceImage)
+                if (pageTotal == 0) return@use Outcome.Skipped("no images")
+                var pageIndex = 0
+                var upscaledAny = false
+                ZipWriter(context, temp).use { writer ->
+                    entryNames.forEach { entryName ->
+                        currentCoroutineContext().ensureActive()
+                        val bytes = reader.getInputStream(entryName)?.use { it.readBytes() }
+                            ?: throw IOException("Cannot read archive entry $entryName")
+                        if (isUpscaleSourceImage(entryName)) {
+                            onPage(pageIndex, pageTotal)
+                            val rewritten = upscalePageBytes(bytes, entryName, pageIndex)
+                            if (rewritten != null) upscaledAny = true
+                            writer.writeBytes(entryName, rewritten ?: bytes)
+                            pageIndex++
+                        } else {
+                            writer.writeBytes(entryName, bytes)
+                        }
+                    }
+                    writer.writeBytes(UPSCALE_MARKER_NAME, UPSCALE_MARKER_CONTENT.toByteArray())
+                }
+                if (upscaledAny) Outcome.Upscaled else Outcome.Skipped("no pages upscaled")
+            }
+            if (outcome != Outcome.Upscaled) {
+                temp.delete()
+                return outcome
+            }
+            if (!entry.delete()) {
+                temp.delete()
+                return Outcome.Failed("could not replace chapter archive")
+            }
+            finalizeDownloadFile(temp, parent, name)
+            clearEnhancementCache(chapter)
+            return Outcome.Upscaled
+        } catch (e: CancellationException) {
+            temp.delete()
+            throw e
+        } catch (e: Exception) {
+            temp.delete()
+            logcat(LogPriority.ERROR, e) { "UpscaleManager: CBZ upscale failed for ${chapter.name}" }
+            runCatching { restoreEntry(entry, backup) }
+            return Outcome.Failed(e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private suspend fun upscalePageBytes(bytes: ByteArray, entryName: String, pageId: Int): ByteArray? {
+        val format = upscaleImageFormatFor(entryName) ?: return null
+        val bitmap = try {
+            BitmapFactory.decodeByteArray(
+                bytes,
+                0,
+                bytes.size,
+                BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 },
+            )
+        } catch (e: OutOfMemoryError) {
+            logcat(LogPriority.ERROR, e) { "UpscaleManager: out of memory decoding $entryName" }
+            null
+        } ?: return null
+        var upscaled: Bitmap? = null
+        try {
+            val result = try {
+                BatchImageUpscaler.upscale(context, preferences, bitmap, pageId)
+            } catch (e: BatchImageUpscaler.SkippedException) {
+                logcat(LogPriority.INFO) { "UpscaleManager: skipped $entryName (${e.message})" }
+                return null
+            }
+            upscaled = result
+            return encodeBitmap(result, format)
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            if (upscaled != null && !upscaled.isRecycled) upscaled.recycle()
+        }
+    }
+
+    private fun encodeBitmap(bitmap: Bitmap, format: UpscaleImageFormat): ByteArray {
+        val out = ByteArrayOutputStream()
+        val (compressFormat, quality) = when (format) {
+            UpscaleImageFormat.JPEG -> Bitmap.CompressFormat.JPEG to 92
+            UpscaleImageFormat.PNG -> Bitmap.CompressFormat.PNG to 100
+            UpscaleImageFormat.WEBP -> webpFormat() to 95
+        }
+        if (!bitmap.compress(compressFormat, quality, out)) {
+            throw IOException("Failed to encode ${format.extension} image")
+        }
+        return out.toByteArray()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun webpFormat(): Bitmap.CompressFormat =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
+
+    private fun replaceFile(dir: UniFile, file: UniFile, bytes: ByteArray) {
+        val name = file.name ?: throw IOException("Chapter file has no name")
+        val tempName = "$name.upscale"
+        dir.findFile(tempName)?.delete()
+        val temp = dir.createFile(tempName) ?: throw IOException("Cannot create $tempName")
+        temp.openOutputStream().use { it.write(bytes) }
+        if (!file.delete()) {
+            temp.delete()
+            throw IOException("Cannot replace $name")
+        }
+        finalizeDownloadFile(temp, dir, name)
+    }
+
+    private fun writeMarker(dir: UniFile) {
+        dir.findFile(UPSCALE_MARKER_NAME)?.delete()
+        val marker = dir.createFile(UPSCALE_MARKER_NAME) ?: throw IOException("Cannot create upscale marker")
+        marker.openOutputStream().use { it.write(UPSCALE_MARKER_CONTENT.toByteArray()) }
+    }
+
+    private fun ensureFileBackup(entry: UniFile, backupDir: UniFile): UniFile? {
+        val name = entry.name ?: return null
+        val existing = backupDir.findFile(name)
+        if (existing != null && existing.exists()) return existing
+        val dest = backupDir.createFile(name) ?: return null
+        return try {
+            entry.openInputStream().use { input ->
+                dest.openOutputStream().use { output -> input.copyTo(output) }
+            }
+            dest
+        } catch (e: Exception) {
+            dest.delete()
+            logcat(LogPriority.ERROR, e) { "UpscaleManager: failed to back up $name" }
+            null
+        }
+    }
+
+    private fun ensureDirectoryBackup(entry: UniFile, backupDir: UniFile): UniFile? {
+        val name = entry.name ?: return null
+        val existing = backupDir.findFile(name)
+        if (existing != null && existing.exists()) return existing
+        val dest = backupDir.createDirectory(name) ?: return null
+        return try {
+            if (!copyDirectory(entry, dest)) throw IOException("incomplete backup")
+            dest
+        } catch (e: Exception) {
+            dest.delete()
+            logcat(LogPriority.ERROR, e) { "UpscaleManager: failed to back up $name" }
+            null
+        }
+    }
+
+    private fun copyDirectory(source: UniFile, dest: UniFile): Boolean {
+        val children = source.listFiles().orEmpty()
+        for (child in children) {
+            val name = child.name ?: return false
+            if (child.isDirectory) {
+                val sub = dest.createDirectory(name) ?: return false
+                if (!copyDirectory(child, sub)) return false
+            } else if (child.isFile) {
+                val out = dest.createFile(name) ?: return false
+                child.openInputStream().use { input ->
+                    out.openOutputStream().use { output -> input.copyTo(output) }
+                }
+            }
+        }
+        return true
+    }
+
+    private fun restoreEntry(entry: UniFile, backup: UniFile) {
+        runCatching {
+            if (entry.isDirectory) {
+                entry.listFiles().orEmpty().forEach { it.delete() }
+                copyDirectory(backup, entry)
+            } else {
+                val parent = entry.parentFile
+                val name = entry.name
+                if (parent != null && name != null) {
+                    entry.delete()
+                    val target = parent.createFile(name)
+                    if (target != null) {
+                        backup.openInputStream().use { input ->
+                            target.openOutputStream().use { output -> input.copyTo(output) }
+                        }
+                    }
+                }
+            }
+        }.onFailure { logcat(LogPriority.ERROR, it) { "UpscaleManager: rollback failed" } }
+    }
+
+    private fun clearEnhancementCache(chapter: Chapter) {
+        runCatching {
+            ImageEnhancementCache.init(context)
+            ImageEnhancementCache.clearChapterCache(chapter.mangaId, chapter.id)
+        }
+    }
+}

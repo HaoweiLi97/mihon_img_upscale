@@ -213,7 +213,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
     private val preferences: ReaderPreferences by injectLazy()
 
     private val realCuganEnabled: Boolean
-        get() = preferences.realCuganEnabled().get()
+        get() = preferences.realCuganEnabled().get() && readerPage?.isUpscaled != true
 
     private val realCuganNoiseLevel: Int
         get() = preferences.realCuganNoiseLevel().get()

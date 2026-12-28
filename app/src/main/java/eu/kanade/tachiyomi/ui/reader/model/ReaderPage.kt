@@ -23,6 +23,9 @@ open class ReaderPage(
 
     var enhancementStream: (() -> InputStream)? = null
     var enhancementKeySuffix: String = ""
+
+    /** True when the downloaded chapter was batch-upscaled, so in-reader enhancement is skipped. */
+    var isUpscaled: Boolean = false
     var loadPreview: (() -> Bitmap?)? = null
     var cstrStrips: List<ReaderCstrStrip>? = null
 

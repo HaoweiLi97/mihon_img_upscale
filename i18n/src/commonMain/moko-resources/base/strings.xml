@@ -1318,4 +1318,9 @@
     <string name="cloud_sync_upload_conflict_skip">Skip upload</string>
     <string name="cloud_sync_upload_conflict_overwrite">Replace with the new upload</string>
     <string name="cloud_sync_upload_conflict_unverified">The existing cloud file could not be verified as a copy of this chapter.</string>
+    <string name="action_upscale">Upscale</string>
+    <string name="upscale_notification_channel">Upscaling</string>
+    <string name="upscale_notification_title">Upscaling images</string>
+    <string name="upscale_notification_preparing">Preparing…</string>
+    <string name="upscale_notification_progress">Chapter %1$d/%2$d · page %3$d/%4$d</string>
 </resources>

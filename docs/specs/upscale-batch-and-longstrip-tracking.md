@@ -13,9 +13,12 @@ Device target: Google Pixel Fold (Tensor; Vulkan GPU path, no QNN/MediaTek NPU).
 ## Decision log
 
 - Foundation: fork of `HaoweiLi97/mihon_img_upscale` at `master` (v1.3.24).
-- **Upscaled pages replace the downloaded chapter in place**: the chapter CBZ is
-  rewritten with upscaled pages; the original is backed up and restorable.
-  The reader then needs no changes to display sharper pages.
+- **Upscaled pages replace the downloaded chapter in place**: the downloaded
+  chapter (directory of images or `.cbz` archive) is rewritten with upscaled
+  pages; the original is backed up and restorable. The reader then needs no
+  changes to display sharper pages. Legacy directory chapters are the user's
+  current download layout (chapter archive format = none), so both layouts
+  are supported.
 - **Trigger**: manual "Upscale" action for downloaded chapters — per-chapter
   action, multi-select on the manga screen, and "upscale all downloaded".
   Runs as a foreground WorkManager job with notification progress and cancel.
@@ -38,9 +41,10 @@ Device target: Google Pixel Fold (Tensor; Vulkan GPU path, no QNN/MediaTek NPU).
 
 - "Upscale" action for downloaded chapters (per chapter, multi-select, all
   downloaded in a manga).
-- Background worker: decode pages of the downloaded CBZ, upscale with the
-  existing engine, encode, rewrite the CBZ; keep the original in a backup
-  folder next to `downloads/`; restore action for a chapter.
+- Background worker: decode pages of the downloaded chapter, upscale with the
+  existing engine, encode, rewrite the chapter in place; keep the original in
+  `<storage>/upscale-originals/<source>/<manga>/<chapter>`; restore action for
+  a chapter.
 - Mark upscaled chapters so the reader's in-reader enhancement skips them.
 - Progress notification + cancel; a cancelled/crashed job leaves the original
   chapter untouched.

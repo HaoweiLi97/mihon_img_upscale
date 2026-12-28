@@ -607,8 +607,11 @@ class PagerPageHolder(
             (targetPage is InsertPage || viewer.hasSplitPage(targetPage))
     }
 
+    private fun enhancementEnabled(targetPage: ReaderPage? = page): Boolean =
+        readerPreferences.realCuganEnabled().get() && targetPage?.isUpscaled != true
+
     private fun currentEnhancedFile(targetPage: ReaderPage): java.io.File? {
-        if (!readerPreferences.realCuganEnabled().get()) return null
+        if (!enhancementEnabled(targetPage)) return null
         // A source page must be inspected at full width once so the pager can create its sibling
         // half. Using a cached half before that point makes the wide-page detector see a portrait
         // image and the InsertPage is never added.
@@ -647,7 +650,7 @@ class PagerPageHolder(
     }
 
     private fun currentEnhancementState(targetPage: ReaderPage): String {
-        if (!readerPreferences.realCuganEnabled().get()) return "disabled"
+        if (!enhancementEnabled(targetPage)) return "disabled"
         val key = enhancementCacheKey(targetPage) ?: return "missing-key"
         ImageEnhancementCache.init(context)
         return when {
@@ -750,7 +753,7 @@ class PagerPageHolder(
 
     private fun startExtraEnhancementWatcherIfNeeded() {
         val targetPage = extraPage ?: return
-        if (!usesTransformedEnhancedDisplay() || !readerPreferences.realCuganEnabled().get()) return
+        if (!usesTransformedEnhancedDisplay() || !enhancementEnabled(targetPage)) return
 
         if (extraEnhancementWatchJob?.isActive == true) return
 
@@ -838,7 +841,7 @@ class PagerPageHolder(
             }
 
             while (isActive) {
-                if (!readerPreferences.realCuganEnabled().get() || !readerPreferences.realCuganShowStatus().get()) {
+                if (!enhancementEnabled() || !readerPreferences.realCuganShowStatus().get()) {
                     leftStatusView.isVisible = false
                     rightStatusView.isVisible = false
                 } else {
@@ -889,7 +892,7 @@ class PagerPageHolder(
 
     private fun enhancementStatusLabel(targetPage: ReaderPage?, cacheState: String?): String? {
         targetPage ?: return null
-        if (!readerPreferences.realCuganEnabled().get()) return null
+        if (!enhancementEnabled(targetPage)) return null
 
         val mangaId = viewer.activity.viewModel.manga?.id ?: return null
         val chapterId = targetPage.chapter.chapter.id ?: return null
@@ -1272,7 +1275,7 @@ class PagerPageHolder(
 
     private fun ensureVisibleExtraPageEnhancement() {
         val targetPage = extraPage ?: return
-        if (!readerPreferences.realCuganEnabled().get()) return
+        if (!enhancementEnabled(targetPage)) return
 
         val mangaId = viewer.activity.viewModel.manga?.id ?: return
         val chapterId = targetPage.chapter.chapter.id ?: return

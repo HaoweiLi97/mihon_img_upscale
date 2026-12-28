@@ -41,6 +41,7 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.CloudStorageReleaseWorker
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.upscale.UpscaleWorker
 import eu.kanade.tachiyomi.data.download.LibraryCloudSync
 import eu.kanade.tachiyomi.data.download.activeCloudSyncTarget
 import eu.kanade.tachiyomi.data.download.cloudSyncSettingsChanges
@@ -972,6 +973,12 @@ class MangaViewModel(
      *
      * @param chapters the list of chapters to delete.
      */
+    fun upscaleChapters(chapters: List<Chapter>) {
+        val manga = successState?.manga ?: return
+        UpscaleWorker.enqueue(context, manga.id, chapters.map { it.id })
+        toggleAllSelection(false)
+    }
+
     fun deleteChapters(chapters: List<Chapter>) {
         val state = successState ?: return
         // Outlives the screen, which the delete dialog usually closes along with
