@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.util.waifu2x
 
 import android.content.Context
 import android.graphics.Bitmap
+import eu.kanade.tachiyomi.data.upscale.UpscaleMethod
 import eu.kanade.tachiyomi.data.upscale.exceedsUpscaleSkipLimit
 import eu.kanade.tachiyomi.data.upscale.upscalePrescaleSize
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
@@ -23,13 +24,14 @@ object BatchImageUpscaler {
     suspend fun upscale(
         context: Context,
         preferences: ReaderPreferences,
+        method: UpscaleMethod,
         source: Bitmap,
         pageId: Int = -1,
     ): Bitmap {
-        val model = preferences.realCuganModel().get()
-        val style = preferences.realEsrganStyle().get()
-        val noise = preferences.realCuganNoiseLevel().get()
-        val scale = preferences.realCuganScale().get()
+        val model = method.model
+        val style = method.esrganStyle
+        val noise = method.noise
+        val scale = method.scale
 
         if (
             exceedsUpscaleSkipLimit(

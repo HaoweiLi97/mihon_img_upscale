@@ -25,8 +25,14 @@ Device target: Google Pixel Fold (Tensor; Vulkan GPU path, no QNN/MediaTek NPU).
   Auto-upscale-after-download is a possible later toggle, not in v1.
 - **In-reader enhancement stays** (user setting, default on for online pages),
   but is skipped for chapters that were batch-upscaled.
-- **Upscale configuration** comes from the current image-enhancement settings
-  (model, scale, denoise, backend): whatever the reader would have used.
+- **Upscale configuration** is chosen per job from a prompt of built-in methods;
+  the recommended method (top row, labelled Recommended) is picked from the
+  manga's categories: `webtoon` → Real-ESRGAN Anime 2x (colored webtoons),
+  `manga` → Real-CUGAN Pro 2x Conservative (B&W manga), anything else falls
+  back to the manga method. Backend and size limits still come from the
+  reader enhancement settings.
+- Chapters with an original backup show an **Enhanced** label in the chapter
+  list; a Restore button in the selection menu puts the original back.
 - **Long-strip tracking bug**: fork commit `f6c89e842` replaced upstream's
   `findLastEndVisibleItemPosition()` with a "most visible child" heuristic
   (`WebtoonViewer.findActiveItemPosition()`). A full-height next-chapter

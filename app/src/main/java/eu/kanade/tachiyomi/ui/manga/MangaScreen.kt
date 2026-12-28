@@ -37,6 +37,7 @@ import eu.kanade.presentation.manga.EditCoverAction
 import eu.kanade.presentation.manga.MangaCloudSyncActions
 import eu.kanade.presentation.manga.MangaScreen
 import eu.kanade.presentation.manga.components.DeleteChaptersDialog
+import eu.kanade.presentation.manga.components.UpscaleChaptersDialog
 import eu.kanade.presentation.manga.components.LocalMangaCoverSyncStatuses
 import eu.kanade.presentation.manga.components.MangaCoverDialog
 import eu.kanade.presentation.manga.components.ScanlatorFilterDialog
@@ -229,7 +230,8 @@ class MangaScreen(
                 onMultiMarkAsReadClicked = viewModel::markChaptersRead,
                 onMarkPreviousAsReadClicked = viewModel::markPreviousChapterRead,
                 onMultiDeleteClicked = viewModel::showDeleteChapterDialog,
-                onMultiUpscaleClicked = viewModel::upscaleChapters,
+                onMultiUpscaleClicked = viewModel::showUpscaleDialog,
+                onMultiRestoreClicked = viewModel::restoreChapters,
                 onChapterSwipe = viewModel::chapterSwipe,
                 onChapterSelected = viewModel::toggleSelection,
                 onAllChapterSelected = viewModel::toggleAllSelection,
@@ -291,6 +293,16 @@ class MangaScreen(
                     onConfirm = {
                         viewModel.toggleAllSelection(false)
                         viewModel.deleteChapters(dialog.chapters)
+                    },
+                )
+            }
+            is MangaViewModel.Dialog.UpscaleChapters -> {
+                UpscaleChaptersDialog(
+                    recommended = dialog.recommended,
+                    onDismissRequest = onDismissRequest,
+                    onSelect = { method ->
+                        onDismissRequest()
+                        viewModel.upscaleChapters(dialog.chapters, method)
                     },
                 )
             }

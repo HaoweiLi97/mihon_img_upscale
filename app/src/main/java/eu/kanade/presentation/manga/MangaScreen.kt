@@ -130,6 +130,7 @@ internal fun MangaScreen(
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
     onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
 
     // For chapter swipe
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
@@ -180,6 +181,7 @@ internal fun MangaScreen(
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
             onMultiDeleteClicked = onMultiDeleteClicked,
             onMultiUpscaleClicked = onMultiUpscaleClicked,
+            onMultiRestoreClicked = onMultiRestoreClicked,
             onChapterSwipe = onChapterSwipe,
             onChapterSelected = onChapterSelected,
             onAllChapterSelected = onAllChapterSelected,
@@ -219,6 +221,7 @@ internal fun MangaScreen(
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
             onMultiDeleteClicked = onMultiDeleteClicked,
             onMultiUpscaleClicked = onMultiUpscaleClicked,
+            onMultiRestoreClicked = onMultiRestoreClicked,
             onChapterSwipe = onChapterSwipe,
             onChapterSelected = onChapterSelected,
             onAllChapterSelected = onAllChapterSelected,
@@ -270,6 +273,7 @@ private fun MangaScreenSmallImpl(
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
     onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
 
     // For chapter swipe
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
@@ -338,6 +342,7 @@ private fun MangaScreenSmallImpl(
                 onDownloadChapter = onDownloadChapter,
                 onMultiDeleteClicked = onMultiDeleteClicked,
                 onMultiUpscaleClicked = onMultiUpscaleClicked,
+                onMultiRestoreClicked = onMultiRestoreClicked,
                 onCloudSyncSelected = cloudSync?.onSyncSelected,
                 fillFraction = 1f,
             )
@@ -508,6 +513,7 @@ private fun MangaScreenLargeImpl(
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
     onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
 
     // For swipe actions
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
@@ -571,6 +577,7 @@ private fun MangaScreenLargeImpl(
                 onDownloadChapter = onDownloadChapter,
                 onMultiDeleteClicked = onMultiDeleteClicked,
                 onMultiUpscaleClicked = onMultiUpscaleClicked,
+                onMultiRestoreClicked = onMultiRestoreClicked,
                 onCloudSyncSelected = cloudSync?.onSyncSelected,
                 fillFraction = 0.5f,
                 modifier = Modifier
@@ -707,6 +714,7 @@ private fun SharedMangaBottomActionMenu(
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
     onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
     onCloudSyncSelected: ((List<ChapterList.Item>) -> Unit)?,
     fillFraction: Float,
     modifier: Modifier = Modifier,
@@ -744,6 +752,11 @@ private fun SharedMangaBottomActionMenu(
             onMultiUpscaleClicked(selected.fastMap { it.chapter })
         }.takeIf {
             selected.fastAny { it.downloadState == Download.State.DOWNLOADED }
+        },
+        onRestoreClicked = {
+            onMultiRestoreClicked(selected.fastMap { it.chapter })
+        }.takeIf {
+            selected.fastAny { it.isUpscaled }
         },
     )
 }
@@ -805,6 +818,7 @@ private fun LazyListScope.sharedChapterItems(
                     read = item.chapter.read,
                     bookmark = item.chapter.bookmark,
                     selected = item.selected,
+                    isUpscaled = item.isUpscaled,
                     downloadIndicatorEnabled = !isAnyChapterSelected && !manga.isLocal(),
                     cloudStatus = cloudStatus,
                     downloadStateProvider = { item.downloadState },

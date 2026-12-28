@@ -19,6 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.core.archive.ZipWriter
@@ -53,6 +56,11 @@ class UpscaleManager(
     private val preferences: ReaderPreferences,
 ) {
 
+    private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /** Emits after a chapter is rewritten or restored, so chapter lists can refresh. */
+    val changes: SharedFlow<Unit> = _changes.asSharedFlow()
+
     data class Progress(
         val chapterIndex: Int,
         val chapterTotal: Int,
@@ -73,6 +81,7 @@ class UpscaleManager(
     suspend fun upscaleChapters(
         mangaId: Long,
         chapterIds: List<Long>,
+        method: UpscaleMethod,
         onProgress: suspend (Progress) -> Unit = {},
     ): Map<Long, Outcome> {
         val manga = getManga.await(mangaId) ?: return emptyMap()
@@ -83,7 +92,7 @@ class UpscaleManager(
             currentCoroutineContext().ensureActive()
             onProgress(Progress(index, chapters.size, chapter.name, 0, 0))
             val outcome = try {
-                upscaleChapter(manga, source, chapter) { pageIndex, pageTotal ->
+                upscaleChapter(manga, source, chapter, method) { pageIndex, pageTotal ->
                     onProgress(Progress(index, chapters.size, chapter.name, pageIndex + 1, pageTotal))
                 }
             } catch (e: CancellationException) {
@@ -94,6 +103,7 @@ class UpscaleManager(
             }
             outcomes[chapter.id] = outcome
         }
+        if (outcomes.values.any { it == Outcome.Upscaled }) _changes.tryEmit(Unit)
         return outcomes
     }
 
@@ -101,6 +111,7 @@ class UpscaleManager(
         manga: Manga,
         source: Source,
         chapter: Chapter,
+        method: UpscaleMethod,
         onPage: suspend (Int, Int) -> Unit = { _, _ -> },
     ): Outcome = withContext(Dispatchers.IO) {
         val entry = downloadProvider.findChapterDir(chapter, manga, source)
@@ -108,9 +119,9 @@ class UpscaleManager(
         val backupDir = originalsDirectoryFor(manga, source)
             ?: return@withContext Outcome.Failed("no backup directory")
         when {
-            entry.isDirectory -> upscaleDirectory(entry, backupDir, chapter, onPage)
+            entry.isDirectory -> upscaleDirectory(entry, backupDir, chapter, method, onPage)
             entry.isFile && entry.name.orEmpty().endsWith(".cbz", ignoreCase = true) ->
-                upscaleCbz(entry, backupDir, chapter, onPage)
+                upscaleCbz(entry, backupDir, chapter, method, onPage)
             entry.isFile && entry.name.orEmpty().endsWith(".cstr", ignoreCase = true) -> Outcome.Unsupported
             else -> Outcome.Unsupported
         }
@@ -123,10 +134,76 @@ class UpscaleManager(
         return root.createDirectory(sourceName)?.createDirectory(mangaName)
     }
 
+    private fun existingOriginalsDirectoryFor(manga: Manga, source: Source): UniFile? {
+        val root = storageManager.getUpscaleOriginalsDirectory() ?: return null
+        return root.findFile(downloadProvider.getSourceDirName(source))
+            ?.findFile(downloadProvider.getMangaDirName(manga.title))
+    }
+
+    /**
+     * Ids of chapters of [manga] that currently have an original backup, i.e. are batch-upscaled.
+     */
+    suspend fun enhancedChapterIds(manga: Manga, source: Source, chapters: List<Chapter>): Set<Long> {
+        if (chapters.isEmpty()) return emptySet()
+        val backupDir = existingOriginalsDirectoryFor(manga, source) ?: return emptySet()
+        val names = withContext(Dispatchers.IO) {
+            backupDir.listFiles().orEmpty().mapNotNull { it.name }.toSet()
+        }
+        if (names.isEmpty()) return emptySet()
+        return chapters.filter { chapter ->
+            downloadProvider.getValidChapterDirNames(chapter.name, chapter.scanlator, chapter.url)
+                .any { it in names }
+        }.mapTo(mutableSetOf()) { it.id }
+    }
+
+    /**
+     * Restores the backed-up original over a batch-upscaled chapter and removes the backup.
+     */
+    suspend fun restoreChapter(manga: Manga, source: Source, chapter: Chapter): Boolean = withContext(Dispatchers.IO) {
+        val entry = downloadProvider.findChapterDir(chapter, manga, source) ?: return@withContext false
+        val backupDir = existingOriginalsDirectoryFor(manga, source) ?: return@withContext false
+        val name = entry.name ?: return@withContext false
+        val backup = backupDir.findFile(name) ?: return@withContext false
+        try {
+            when {
+                entry.isDirectory && backup.isDirectory -> {
+                    entry.listFiles().orEmpty().forEach { it.delete() }
+                    if (!copyDirectory(backup, entry)) throw IOException("incomplete restore")
+                    backup.delete()
+                }
+                entry.isFile && backup.isFile -> {
+                    val parent = entry.parentFile ?: return@withContext false
+                    val tempName = "$name.restore"
+                    parent.findFile(tempName)?.delete()
+                    val temp = parent.createFile(tempName) ?: return@withContext false
+                    backup.openInputStream().use { input ->
+                        temp.openOutputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (!entry.delete()) {
+                        temp.delete()
+                        return@withContext false
+                    }
+                    finalizeDownloadFile(temp, parent, name)
+                    backup.delete()
+                }
+                else -> return@withContext false
+            }
+            clearEnhancementCache(chapter)
+            _changes.tryEmit(Unit)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "UpscaleManager: restore failed for ${chapter.name}" }
+            false
+        }
+    }
+
     private suspend fun upscaleDirectory(
         entry: UniFile,
         backupDir: UniFile,
         chapter: Chapter,
+        method: UpscaleMethod,
         onPage: suspend (Int, Int) -> Unit,
     ): Outcome {
         if (entry.findFile(UPSCALE_MARKER_NAME) != null) return Outcome.AlreadyUpscaled
@@ -144,7 +221,7 @@ class UpscaleManager(
                 onPage(index, files.size)
                 val sourceName = file.name.orEmpty()
                 val bytes = file.openInputStream().use { it.readBytes() }
-                val rewritten = upscalePageBytes(bytes, sourceName, index)
+                val rewritten = upscalePageBytes(bytes, sourceName, index, method)
                 if (rewritten != null) {
                     replaceFile(entry, file, rewritten)
                     upscaledAny = true
@@ -169,6 +246,7 @@ class UpscaleManager(
         entry: UniFile,
         backupDir: UniFile,
         chapter: Chapter,
+        method: UpscaleMethod,
         onPage: suspend (Int, Int) -> Unit,
     ): Outcome {
         val name = entry.name.orEmpty()
@@ -195,7 +273,7 @@ class UpscaleManager(
                             ?: throw IOException("Cannot read archive entry $entryName")
                         if (isUpscaleSourceImage(entryName)) {
                             onPage(pageIndex, pageTotal)
-                            val rewritten = upscalePageBytes(bytes, entryName, pageIndex)
+                            val rewritten = upscalePageBytes(bytes, entryName, pageIndex, method)
                             if (rewritten != null) upscaledAny = true
                             writer.writeBytes(entryName, rewritten ?: bytes)
                             pageIndex++
@@ -229,7 +307,12 @@ class UpscaleManager(
         }
     }
 
-    private suspend fun upscalePageBytes(bytes: ByteArray, entryName: String, pageId: Int): ByteArray? {
+    private suspend fun upscalePageBytes(
+        bytes: ByteArray,
+        entryName: String,
+        pageId: Int,
+        method: UpscaleMethod,
+    ): ByteArray? {
         val format = upscaleImageFormatFor(entryName) ?: return null
         val bitmap = try {
             BitmapFactory.decodeByteArray(
@@ -245,7 +328,7 @@ class UpscaleManager(
         var upscaled: Bitmap? = null
         try {
             val result = try {
-                BatchImageUpscaler.upscale(context, preferences, bitmap, pageId)
+                BatchImageUpscaler.upscale(context, preferences, method, bitmap, pageId)
             } catch (e: BatchImageUpscaler.SkippedException) {
                 logcat(LogPriority.INFO) { "UpscaleManager: skipped $entryName (${e.message})" }
                 return null

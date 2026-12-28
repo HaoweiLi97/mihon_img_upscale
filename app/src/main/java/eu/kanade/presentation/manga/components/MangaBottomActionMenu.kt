@@ -54,6 +54,7 @@ import mihon.icons.custommaterialsymbols.CustomMaterialSymbols
 import mihon.icons.custommaterialsymbols.rounded.DonePrevious
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.automirroredrounded.Label
+import mihon.icons.materialsymbols.rounded.Autorenew
 import mihon.icons.materialsymbols.rounded.BookmarkAdd
 import mihon.icons.materialsymbols.rounded.BookmarkRemove
 import mihon.icons.materialsymbols.rounded.Cloud
@@ -81,6 +82,7 @@ fun MangaBottomActionMenu(
     onDeleteClicked: (() -> Unit)? = null,
     onCloudSyncClicked: (() -> Unit)? = null,
     onUpscaleClicked: (() -> Unit)? = null,
+    onRestoreClicked: (() -> Unit)? = null,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -94,7 +96,7 @@ fun MangaBottomActionMenu(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
         ) {
             val haptic = LocalHapticFeedback.current
-            val confirm = remember { mutableStateListOf(false, false, false, false, false, false, false, false, false) }
+            val confirm = remember { mutableStateListOf(false, false, false, false, false, false, false, false, false, false) }
             var resetJob by remember { mutableStateOf<Job?>(null) }
             val onLongClickItem: (Int) -> Unit = { toConfirmIndex ->
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -193,6 +195,15 @@ fun MangaBottomActionMenu(
                         toConfirm = confirm[8],
                         onLongClick = { onLongClickItem(8) },
                         onClick = onUpscaleClicked,
+                    )
+                }
+                if (onRestoreClicked != null) {
+                    Button(
+                        title = stringResource(MR.strings.action_restore),
+                        icon = MaterialSymbols.Rounded.Autorenew,
+                        toConfirm = confirm[9],
+                        onLongClick = { onLongClickItem(9) },
+                        onClick = onRestoreClicked,
                     )
                 }
             }

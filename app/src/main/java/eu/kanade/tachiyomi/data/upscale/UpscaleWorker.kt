@@ -34,12 +34,20 @@ class UpscaleWorker(
     override suspend fun doWork(): Result {
         val mangaId = inputData.getLong(MANGA_ID, -1L)
         val chapterIds = inputData.getLongArray(CHAPTER_IDS)?.toList().orEmpty()
+        val method = inputData.getString(METHOD)
+            ?.let { name -> UpscaleMethod.entries.firstOrNull { it.name == name } }
+            ?: return Result.failure()
         if (mangaId == -1L || chapterIds.isEmpty()) return Result.success()
+        val mangaTitle = inputData.getString(MANGA_TITLE).orEmpty()
 
         setForegroundSafely()
-        val outcomes = applicationContext.appGraph.upscaleManager.upscaleChapters(mangaId, chapterIds) { progress ->
+        val outcomes = applicationContext.appGraph.upscaleManager.upscaleChapters(
+            mangaId,
+            chapterIds,
+            method,
+        ) { progress ->
             try {
-                setForeground(progressInfo(progress))
+                setForeground(progressInfo(mangaTitle, progress))
             } catch (e: IllegalStateException) {
                 logcat(LogPriority.WARN, e) { "UpscaleWorker: could not update foreground notification" }
             }
@@ -51,24 +59,29 @@ class UpscaleWorker(
         return Result.success()
     }
 
-    override suspend fun getForegroundInfo(): ForegroundInfo = progressInfo(null)
+    override suspend fun getForegroundInfo(): ForegroundInfo =
+        progressInfo(inputData.getString(MANGA_TITLE).orEmpty(), null)
 
-    private fun progressInfo(progress: UpscaleManager.Progress?): ForegroundInfo {
+    private fun progressInfo(mangaTitle: String, progress: UpscaleManager.Progress?): ForegroundInfo {
         val context = applicationContext
+        val title = if (mangaTitle.isBlank()) {
+            context.stringResource(MR.strings.upscale_notification_title_generic)
+        } else {
+            context.stringResource(MR.strings.upscale_notification_title, mangaTitle)
+        }
         val text = if (progress == null || progress.pageTotal == 0) {
             context.stringResource(MR.strings.upscale_notification_preparing)
         } else {
             context.stringResource(
                 MR.strings.upscale_notification_progress,
-                progress.chapterIndex + 1,
-                progress.chapterTotal,
+                progress.chapterName,
                 progress.pageIndex,
                 progress.pageTotal,
             )
         }
         val notification = context.notificationBuilder(Notifications.CHANNEL_UPSCALE_PROGRESS) {
             setSmallIcon(R.drawable.ic_mihon)
-            setContentTitle(context.stringResource(MR.strings.upscale_notification_title))
+            setContentTitle(title)
             setContentText(text)
             setCategory(NotificationCompat.CATEGORY_PROGRESS)
             setShowWhen(false)
@@ -95,12 +108,27 @@ class UpscaleWorker(
     companion object {
         const val UNIQUE_NAME = "upscale-chapters"
         private const val MANGA_ID = "manga_id"
+        private const val MANGA_TITLE = "manga_title"
         private const val CHAPTER_IDS = "chapter_ids"
+        private const val METHOD = "method"
 
-        fun enqueue(context: Context, mangaId: Long, chapterIds: List<Long>) {
+        fun enqueue(
+            context: Context,
+            mangaId: Long,
+            chapterIds: List<Long>,
+            method: UpscaleMethod,
+            mangaTitle: String,
+        ) {
             if (chapterIds.isEmpty()) return
             val request = OneTimeWorkRequestBuilder<UpscaleWorker>()
-                .setInputData(workDataOf(MANGA_ID to mangaId, CHAPTER_IDS to chapterIds.toLongArray()))
+                .setInputData(
+                    workDataOf(
+                        MANGA_ID to mangaId,
+                        MANGA_TITLE to mangaTitle,
+                        CHAPTER_IDS to chapterIds.toLongArray(),
+                        METHOD to method.name,
+                    ),
+                )
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_NAME,
