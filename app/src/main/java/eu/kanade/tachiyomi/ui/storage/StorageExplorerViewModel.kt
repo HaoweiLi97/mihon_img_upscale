@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import tachiyomi.domain.manga.model.MangaCover
 
 data class ExplorerTitleUi(
     val key: String,
@@ -40,7 +41,8 @@ data class ExplorerTitleUi(
     val tempCount: Int,
     val inLibrary: Boolean?,
     val mangaId: Long?,
-    val sizeBytes: Long? = null,
+    val cover: MangaCover?,
+    val sizeBytes: Long = 0L,
     val entries: List<ExplorerEntry>? = null,
     val entriesLoading: Boolean = false,
     val leftoverCount: Int? = null,
@@ -50,10 +52,8 @@ data class StorageExplorerUiState(
     val loading: Boolean = true,
     val downloads: List<ExplorerTitleUi> = emptyList(),
     val originals: List<ExplorerTitleUi> = emptyList(),
-    val downloadsTotal: Long? = null,
-    val downloadsDone: Boolean = false,
-    val originalsTotal: Long? = null,
-    val originalsDone: Boolean = false,
+    val downloadsTotal: Long = 0L,
+    val originalsTotal: Long = 0L,
     val expanded: Set<String> = emptySet(),
 )
 
@@ -77,30 +77,19 @@ class StorageExplorerViewModel(
 
     fun refresh() {
         scanJob?.cancel()
-        _state.update {
-            it.copy(
-                loading = true,
-                downloads = emptyList(),
-                originals = emptyList(),
-                downloadsTotal = null,
-                downloadsDone = false,
-                originalsTotal = null,
-                originalsDone = false,
-                expanded = emptySet(),
-            )
-        }
+        _state.value = StorageExplorerUiState(loading = true)
         scanJob = viewModelScope.launch {
-            val downloads = withContext(Dispatchers.IO) { storageExplorer.scanDownloads() }
-            val originals = withContext(Dispatchers.IO) { storageExplorer.scanOriginals() }
+            val (downloads, downloadsTotal) = loadSection { storageExplorer.scanDownloads() }
+            val (originals, originalsTotal) = loadSection { storageExplorer.scanOriginals() }
             _state.update {
                 it.copy(
                     loading = false,
-                    downloads = downloads.map { title -> title.toUi() },
-                    originals = originals.map { title -> title.toUi() },
+                    downloads = downloads,
+                    originals = originals,
+                    downloadsTotal = downloadsTotal,
+                    originalsTotal = originalsTotal,
                 )
             }
-            computeSizes(StorageExplorerSection.DOWNLOADS)
-            computeSizes(StorageExplorerSection.UPSCALE_ORIGINALS)
         }
     }
 
@@ -138,7 +127,7 @@ class StorageExplorerViewModel(
         val title = findTitle(key) ?: return
         viewModelScope.launch {
             val (deleted, removedBytes) = withContext(Dispatchers.IO) {
-                val size = title.sizeBytes ?: storageExplorer.sizeOf(title.file)
+                val size = if (title.sizeBytes > 0L) title.sizeBytes else storageExplorer.sizeOf(title.file)
                 storageExplorer.delete(title.file) to size
             }
             if (!deleted) return@launch
@@ -148,12 +137,12 @@ class StorageExplorerViewModel(
                 when (title.section) {
                     StorageExplorerSection.DOWNLOADS -> s.copy(
                         downloads = s.downloads.filterNot { it.key == key },
-                        downloadsTotal = totalAfterRemoving(s.downloadsTotal, removedBytes),
+                        downloadsTotal = s.downloadsTotal.subtractClamped(removedBytes),
                         expanded = expanded,
                     )
                     StorageExplorerSection.UPSCALE_ORIGINALS -> s.copy(
                         originals = s.originals.filterNot { it.key == key },
-                        originalsTotal = totalAfterRemoving(s.originalsTotal, removedBytes),
+                        originalsTotal = s.originalsTotal.subtractClamped(removedBytes),
                         expanded = expanded,
                     )
                 }
@@ -186,7 +175,7 @@ class StorageExplorerViewModel(
                     } else {
                         t.leftoverCount
                     },
-                    sizeBytes = t.sizeBytes?.let { (it - entry.sizeBytes).coerceAtLeast(0) },
+                    sizeBytes = t.sizeBytes.subtractClamped(entry.sizeBytes),
                 )
             }
             adjustTotal(title.section, entry.sizeBytes)
@@ -210,76 +199,48 @@ class StorageExplorerViewModel(
                             entries = t.entries?.filterNot { entry ->
                                 entry.kind == StorageEntryKind.TEMP && entry.name in cleaned.removedNames
                             },
-                            sizeBytes = t.sizeBytes?.let { (it - cleaned.bytes).coerceAtLeast(0) },
+                            sizeBytes = t.sizeBytes.subtractClamped(cleaned.bytes),
                         )
                     },
-                    downloadsTotal = totalAfterRemoving(s.downloadsTotal, result.perTitle.values.sumOf { it.bytes }),
+                    downloadsTotal = s.downloadsTotal.subtractClamped(
+                        result.perTitle.values.sumOf { it.bytes },
+                    ),
                 )
             }
         }
     }
 
-    private suspend fun computeSizes(section: StorageExplorerSection) = coroutineScope {
-        val initial = titlesOf(section)
-        if (initial.isEmpty()) {
-            setProgress(section, 0L, done = true)
-            return@coroutineScope
-        }
-        val mutex = Mutex()
-        val permits = Semaphore(SIZE_PARALLELISM)
-        var total = 0L
-        var processed = 0
-        initial.map { title ->
-            launch {
-                permits.withPermit {
-                    val size = storageExplorer.sizeOf(title.file)
-                    mutex.withLock {
-                        total += size
-                        processed++
-                        val done = processed == initial.size
-                        val current = titlesOf(section).firstOrNull { it.key == title.key }
-                        if (current != null) {
-                            updateSection(section) { list ->
-                                list.map { t -> if (t.key == title.key) t.copy(sizeBytes = size) else t }
-                                    .sortedWith(SIZE_COMPARATOR)
-                            }
-                        }
-                        setProgress(section, total, done)
+    /**
+     * Scans a section and sums every title's size off the main thread; the UI stays on its loading
+     * screen until both sections are complete.
+     */
+    private suspend fun loadSection(scan: suspend () -> List<ScannedTitle>): Pair<List<ExplorerTitleUi>, Long> =
+        coroutineScope {
+            val scanned = scan()
+            val sizes = LongArray(scanned.size)
+            val mutex = Mutex()
+            val permits = Semaphore(SIZE_PARALLELISM)
+            scanned.mapIndexed { index, title ->
+                launch(Dispatchers.IO) {
+                    permits.withPermit {
+                        val size = storageExplorer.sizeOf(title.file)
+                        mutex.withLock { sizes[index] = size }
                     }
                 }
-            }
-        }.joinAll()
-    }
-
-    private fun titlesOf(section: StorageExplorerSection): List<ExplorerTitleUi> = when (section) {
-        StorageExplorerSection.DOWNLOADS -> _state.value.downloads
-        StorageExplorerSection.UPSCALE_ORIGINALS -> _state.value.originals
-    }
-
-    private fun updateSection(
-        section: StorageExplorerSection,
-        transform: (List<ExplorerTitleUi>) -> List<ExplorerTitleUi>,
-    ) = _state.update { s ->
-        when (section) {
-            StorageExplorerSection.DOWNLOADS -> s.copy(downloads = transform(s.downloads))
-            StorageExplorerSection.UPSCALE_ORIGINALS -> s.copy(originals = transform(s.originals))
+            }.joinAll()
+            val titles = scanned.mapIndexed { index, title ->
+                title.toUi().copy(sizeBytes = sizes[index])
+            }.sortedWith(SIZE_COMPARATOR)
+            titles to sizes.sum()
         }
-    }
-
-    private fun setProgress(section: StorageExplorerSection, total: Long, done: Boolean) = _state.update { s ->
-        when (section) {
-            StorageExplorerSection.DOWNLOADS -> s.copy(downloadsTotal = total, downloadsDone = done)
-            StorageExplorerSection.UPSCALE_ORIGINALS -> s.copy(originalsTotal = total, originalsDone = done)
-        }
-    }
 
     private fun adjustTotal(section: StorageExplorerSection, delta: Long) = _state.update { s ->
         when (section) {
             StorageExplorerSection.DOWNLOADS -> s.copy(
-                downloadsTotal = totalAfterRemoving(s.downloadsTotal, delta),
+                downloadsTotal = s.downloadsTotal.subtractClamped(delta),
             )
             StorageExplorerSection.UPSCALE_ORIGINALS -> s.copy(
-                originalsTotal = totalAfterRemoving(s.originalsTotal, delta),
+                originalsTotal = s.originalsTotal.subtractClamped(delta),
             )
         }
     }
@@ -313,18 +274,18 @@ class StorageExplorerViewModel(
         tempCount = tempCount,
         inLibrary = inLibrary,
         mangaId = mangaId,
+        cover = cover,
     )
 
-    private fun totalAfterRemoving(total: Long?, removedSize: Long?): Long? {
-        if (total == null || removedSize == null) return total
-        return (total - removedSize).coerceAtLeast(0)
+    private fun Long.subtractClamped(delta: Long?): Long {
+        if (delta == null) return this
+        return (this - delta).coerceAtLeast(0)
     }
 
     companion object {
-        private const val SIZE_PARALLELISM = 4
+        private const val SIZE_PARALLELISM = 8
         private val SIZE_COMPARATOR = compareBy<ExplorerTitleUi>(
-            { it.sizeBytes == null },
-            { -(it.sizeBytes ?: 0L) },
+            { -(it.sizeBytes) },
             { it.name.lowercase() },
         )
     }

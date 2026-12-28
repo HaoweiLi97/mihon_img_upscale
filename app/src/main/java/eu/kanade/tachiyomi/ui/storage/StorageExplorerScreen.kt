@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.ui.storage
 
 import android.text.format.Formatter
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -31,7 +35,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -40,18 +49,30 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import eu.kanade.presentation.components.AppBar
+import eu.kanade.presentation.manga.components.MangaCover
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.data.storage.ExplorerEntry
 import eu.kanade.tachiyomi.data.storage.StorageEntryKind
+import eu.kanade.tachiyomi.data.storage.StorageExplorerRules
 import eu.kanade.tachiyomi.data.storage.StorageExplorerSection
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.Delete
 import mihon.icons.materialsymbols.rounded.DeleteSweep
+import mihon.icons.materialsymbols.rounded.Folder
 import mihon.icons.materialsymbols.rounded.KeyboardArrowDown
 import mihon.icons.materialsymbols.rounded.KeyboardArrowRight
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
+
+private val PIE_PALETTE = listOf(
+    Color(0xFF4C8DFF),
+    Color(0xFF66BB6A),
+    Color(0xFFFFB74D),
+    Color(0xFFBA68C8),
+    Color(0xFF4DD0E1),
+    Color(0xFFF06292),
+)
 
 object StorageExplorerScreen : Screen() {
 
@@ -70,73 +91,93 @@ object StorageExplorerScreen : Screen() {
                 )
             },
         ) { contentPadding ->
-            when {
-                state.loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(contentPadding),
-                        contentAlignment = Alignment.Center,
+            if (state.loading) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(contentPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator()
+                        Text(
+                            text = stringResource(MR.strings.storage_explorer_scanning),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
-                else -> LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(contentPadding),
-                    contentPadding = PaddingValues(vertical = 8.dp),
-                ) {
-                    item(key = "header_downloads") {
-                        SectionHeader(
-                            title = stringResource(MR.strings.storage_explorer_downloads),
+                return@Scaffold
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(contentPadding),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                item(key = "header_downloads") {
+                    SectionHeader(
+                        title = stringResource(MR.strings.storage_explorer_downloads),
+                        total = state.downloadsTotal,
+                        tempCount = state.downloads.sumOf { it.tempCount },
+                        onDeleteTemps = { pendingDelete = DeleteTarget.AllTemp(it) },
+                    )
+                }
+                if (state.downloads.isNotEmpty()) {
+                    item(key = "pie_downloads") {
+                        StoragePieCard(
+                            downloads = state.downloads,
                             total = state.downloadsTotal,
-                            computing = !state.downloadsDone && state.downloads.isNotEmpty(),
-                            tempCount = state.downloads.sumOf { it.tempCount },
-                            onDeleteTemps = { pendingDelete = DeleteTarget.AllTemp(it) },
                         )
                     }
-                    if (state.downloads.isEmpty()) {
-                        item(key = "empty_downloads") { EmptyRow() }
-                    } else {
-                        items(state.downloads, key = { it.key }) { title ->
-                            TitleRow(
-                                title = title,
-                                expanded = title.key in state.expanded,
-                                onToggle = { viewModel.toggleExpand(title.key) },
-                                onDelete = {
-                                    pendingDelete = DeleteTarget.Title(title.key, title.name, title.section)
-                                },
-                                onDeleteEntry = { entry ->
-                                    pendingDelete = DeleteTarget.Entry(title.key, entry, title.section)
-                                },
-                            )
-                        }
-                    }
-
-                    item(key = "gap") { Spacer(Modifier.size(12.dp)) }
-
-                    item(key = "header_originals") {
-                        SectionHeader(
-                            title = stringResource(MR.strings.storage_explorer_originals),
-                            total = state.originalsTotal,
-                            computing = !state.originalsDone && state.originals.isNotEmpty(),
-                            tempCount = 0,
-                            onDeleteTemps = {},
+                }
+                if (state.downloads.isEmpty()) {
+                    item(key = "empty_downloads") { EmptyRow() }
+                } else {
+                    items(state.downloads, key = { it.key }) { title ->
+                        TitleRow(
+                            title = title,
+                            percentText = StorageExplorerRules.formatSharePercent(
+                                title.sizeBytes,
+                                state.downloadsTotal,
+                            ),
+                            expanded = title.key in state.expanded,
+                            onToggle = { viewModel.toggleExpand(title.key) },
+                            onDelete = {
+                                pendingDelete = DeleteTarget.Title(title.key, title.name, title.section)
+                            },
+                            onDeleteEntry = { entry ->
+                                pendingDelete = DeleteTarget.Entry(title.key, entry, title.section)
+                            },
                         )
                     }
-                    if (state.originals.isEmpty()) {
-                        item(key = "empty_originals") { EmptyRow() }
-                    } else {
-                        items(state.originals, key = { it.key }) { title ->
-                            TitleRow(
-                                title = title,
-                                expanded = title.key in state.expanded,
-                                onToggle = { viewModel.toggleExpand(title.key) },
-                                onDelete = {
-                                    pendingDelete = DeleteTarget.Title(title.key, title.name, title.section)
-                                },
-                                onDeleteEntry = { entry ->
-                                    pendingDelete = DeleteTarget.Entry(title.key, entry, title.section)
-                                },
-                            )
-                        }
+                }
+
+                item(key = "gap") { Spacer(Modifier.size(12.dp)) }
+
+                item(key = "header_originals") {
+                    SectionHeader(
+                        title = stringResource(MR.strings.storage_explorer_originals),
+                        total = state.originalsTotal,
+                        tempCount = 0,
+                        onDeleteTemps = {},
+                    )
+                }
+                if (state.originals.isEmpty()) {
+                    item(key = "empty_originals") { EmptyRow() }
+                } else {
+                    items(state.originals, key = { it.key }) { title ->
+                        TitleRow(
+                            title = title,
+                            percentText = null,
+                            expanded = title.key in state.expanded,
+                            onToggle = { viewModel.toggleExpand(title.key) },
+                            onDelete = {
+                                pendingDelete = DeleteTarget.Title(title.key, title.name, title.section)
+                            },
+                            onDeleteEntry = { entry ->
+                                pendingDelete = DeleteTarget.Entry(title.key, entry, title.section)
+                            },
+                        )
                     }
                 }
             }
@@ -166,10 +207,106 @@ private sealed interface DeleteTarget {
 }
 
 @Composable
+private fun StoragePieCard(
+    downloads: List<ExplorerTitleUi>,
+    total: Long,
+) {
+    if (downloads.isEmpty() || total <= 0L) return
+    val context = LocalContext.current
+    val slices = remember(downloads) {
+        StorageExplorerRules.buildPieSlices(downloads.map { it.name to it.sizeBytes }, maxSlices = 6)
+    }
+    val otherColor = MaterialTheme.colorScheme.outline
+    val sliceColors = slices.mapIndexed { index, slice ->
+        if (slice.isOther) otherColor else PIE_PALETTE[index % PIE_PALETTE.size]
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.size(116.dp), contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val stroke = size.minDimension * 0.20f
+                    val diameter = size.minDimension - stroke
+                    val topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f)
+                    val arcSize = Size(diameter, diameter)
+                    var start = -90f
+                    slices.forEachIndexed { index, slice ->
+                        val sweep = slice.bytes.toFloat() / total.toFloat() * 360f
+                        drawArc(
+                            color = sliceColors[index],
+                            startAngle = start,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = stroke, cap = StrokeCap.Butt),
+                        )
+                        start += sweep
+                    }
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = Formatter.formatShortFileSize(context, total),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                    Text(
+                        text = stringResource(MR.strings.storage_explorer_downloads),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                slices.forEachIndexed { index, slice ->
+                    val percent = StorageExplorerRules.formatSharePercent(slice.bytes, total) ?: return@forEachIndexed
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(sliceColors[index]),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        val label = if (slice.isOther) {
+                            stringResource(MR.strings.storage_explorer_pie_other, slice.otherCount)
+                        } else {
+                            slice.label
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = percent,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SectionHeader(
     title: String,
-    total: Long?,
-    computing: Boolean,
+    total: Long,
     tempCount: Int,
     onDeleteTemps: (Int) -> Unit,
 ) {
@@ -181,19 +318,13 @@ private fun SectionHeader(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f),
             )
-            when {
-                total != null -> Text(
-                    text = stringResource(
-                        MR.strings.storage_explorer_total,
-                        Formatter.formatShortFileSize(context, total),
-                    ),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                computing -> CircularProgressIndicator(
-                    modifier = Modifier.size(18.dp),
-                    strokeWidth = 2.dp,
-                )
-            }
+            Text(
+                text = stringResource(
+                    MR.strings.storage_explorer_total,
+                    Formatter.formatShortFileSize(context, total),
+                ),
+                style = MaterialTheme.typography.labelLarge,
+            )
         }
         if (tempCount > 0) {
             TextButton(
@@ -226,15 +357,26 @@ private fun EmptyRow() {
 @Composable
 private fun TitleRow(
     title: ExplorerTitleUi,
+    percentText: String?,
     expanded: Boolean,
     onToggle: () -> Unit,
     onDelete: () -> Unit,
     onDeleteEntry: (ExplorerEntry) -> Unit,
 ) {
     val context = LocalContext.current
-    val sizeText = title.sizeBytes
-        ?.let { Formatter.formatShortFileSize(context, it) }
-        ?: stringResource(MR.strings.storage_explorer_calculating)
+    val sizeText = Formatter.formatShortFileSize(context, title.sizeBytes)
+    val chaptersLabel = stringResource(MR.strings.storage_explorer_chapters, title.chapterCount)
+    val metaText = buildString {
+        append(title.sourceName)
+        append(" · ")
+        append(chaptersLabel)
+        append(" · ")
+        append(sizeText)
+        if (percentText != null) {
+            append(" · ")
+            append(percentText)
+        }
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -244,10 +386,15 @@ private fun TitleRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = if (expanded) MaterialSymbols.Rounded.KeyboardArrowDown else MaterialSymbols.Rounded.KeyboardArrowRight,
+                imageVector = if (expanded) {
+                    MaterialSymbols.Rounded.KeyboardArrowDown
+                } else {
+                    MaterialSymbols.Rounded.KeyboardArrowRight
+                },
                 contentDescription = null,
             )
-            Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
+            TitleCover(title)
+            Column(modifier = Modifier.weight(1f).padding(start = 8.dp)) {
                 Text(
                     text = title.name,
                     style = MaterialTheme.typography.bodyLarge,
@@ -255,7 +402,7 @@ private fun TitleRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${title.sourceName} · ${stringResource(MR.strings.storage_explorer_chapters, title.chapterCount)} · $sizeText",
+                    text = metaText,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -297,6 +444,33 @@ private fun TitleRow(
             }
         }
         HorizontalDivider()
+    }
+}
+
+@Composable
+private fun TitleCover(title: ExplorerTitleUi) {
+    val cover = title.cover
+    if (cover != null) {
+        MangaCover.Book(
+            data = cover,
+            modifier = Modifier.width(36.dp),
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .aspectRatio(MangaCover.Book.ratio)
+                .clip(MaterialTheme.shapes.extraSmall)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MaterialSymbols.Rounded.Folder,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

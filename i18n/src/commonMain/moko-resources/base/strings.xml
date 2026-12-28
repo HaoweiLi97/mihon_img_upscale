@@ -1346,4 +1346,6 @@
     <string name="storage_explorer_calculating">Calculating size…</string>
     <string name="storage_explorer_loading">Loading…</string>
     <string name="storage_explorer_empty">Nothing here</string>
+    <string name="storage_explorer_scanning">Scanning storage…</string>
+    <string name="storage_explorer_pie_other">Other (%1$d titles)</string>
 </resources>

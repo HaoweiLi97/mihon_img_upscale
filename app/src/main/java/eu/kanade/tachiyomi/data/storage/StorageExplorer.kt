@@ -1,5 +1,9 @@
 package eu.kanade.tachiyomi.data.storage
 
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 import com.hippo.unifile.UniFile
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
@@ -11,6 +15,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.manga.interactor.GetLibraryManga
+import tachiyomi.domain.manga.model.MangaCover
+import tachiyomi.domain.manga.model.asMangaCover
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.storage.service.StorageManager
 
@@ -28,6 +34,7 @@ data class ScannedTitle(
     val tempCount: Int,
     val inLibrary: Boolean?,
     val mangaId: Long?,
+    val cover: MangaCover?,
 )
 
 data class ExplorerEntry(
@@ -62,6 +69,7 @@ data class TempCleanupResult(
 @Inject
 @SingleIn(AppScope::class)
 class StorageExplorer(
+    private val context: Context,
     private val storageManager: StorageManager,
     private val downloadProvider: DownloadProvider,
     private val sourceManager: SourceManager,
@@ -72,6 +80,7 @@ class StorageExplorer(
     private data class LibraryLookup(
         val sourceIdsByDir: Map<String, Long>,
         val mangaIdsByTitleDir: Map<Long, Map<String, Long>>,
+        val covers: Map<Long, MangaCover>,
     )
 
     suspend fun scanDownloads(): List<ScannedTitle> = withContext(Dispatchers.IO) {
@@ -101,6 +110,7 @@ class StorageExplorer(
                             tempCount = temps,
                             inLibrary = mangaId != null,
                             mangaId = mangaId,
+                            cover = mangaId?.let { lookup.covers[it] },
                         ),
                     )
                 }
@@ -126,6 +136,7 @@ class StorageExplorer(
                             tempCount = temps,
                             inLibrary = null,
                             mangaId = null,
+                            cover = null,
                         ),
                     )
                 }
@@ -209,12 +220,18 @@ class StorageExplorer(
     private suspend fun buildLibraryLookup(): LibraryLookup {
         val sources: List<Source> = sourceManager.getOnlineSources() + sourceManager.getStubSources()
         val sourceIdsByDir = sources.associate { downloadProvider.getSourceDirName(it).lowercase() to it.id }
-        val mangaIdsByTitleDir = getLibraryManga.await()
+        val library = getLibraryManga.await()
+        val mangaIdsByTitleDir = library
             .groupBy({ it.manga.source }) { manga ->
                 downloadProvider.getMangaDirName(manga.manga.title).lowercase() to manga.id
             }
             .mapValues { (_, pairs) -> pairs.toMap() }
-        return LibraryLookup(sourceIdsByDir = sourceIdsByDir, mangaIdsByTitleDir = mangaIdsByTitleDir)
+        val covers = library.associate { it.id to it.manga.asMangaCover() }
+        return LibraryLookup(
+            sourceIdsByDir = sourceIdsByDir,
+            mangaIdsByTitleDir = mangaIdsByTitleDir,
+            covers = covers,
+        )
     }
 
     private fun dirsOf(parent: UniFile): List<UniFile> = parent.listFiles().orEmpty()
@@ -235,8 +252,60 @@ class StorageExplorer(
 
     private fun recursiveSize(file: UniFile): Long {
         if (file.isDirectory) {
+            bulkDirectorySize(file)?.let { return it }
             return file.listFiles().orEmpty().sumOf { recursiveSize(it) }
         }
         return file.length().coerceAtLeast(0)
+    }
+
+    /**
+     * Sums a directory tree with one SAF children query per directory (the cursor carries each
+     * child's size), instead of one length() query per file. Falls back to [recursiveSize] when
+     * the URI is not a comparable document tree.
+     */
+    private fun bulkDirectorySize(dir: UniFile): Long? {
+        val uri = dir.uri ?: return null
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return null
+        return try {
+            measureDirectory(uri)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun measureDirectory(dirUri: Uri): Long? {
+        val docId = try {
+            DocumentsContract.getDocumentId(dirUri)
+        } catch (e: IllegalArgumentException) {
+            return null
+        }
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(dirUri, docId)
+        val cursor = context.contentResolver.query(childrenUri, CHILD_PROJECTION, null, null, null)
+            ?: return null
+        cursor.use {
+            val idCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val mimeCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            val sizeCol = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+            var total = 0L
+            while (it.moveToNext()) {
+                val childId = it.getString(idCol) ?: continue
+                val isDirectory = it.getString(mimeCol) == DocumentsContract.Document.MIME_TYPE_DIR
+                if (isDirectory) {
+                    val childUri = DocumentsContract.buildDocumentUriUsingTree(dirUri, childId)
+                    total += measureDirectory(childUri) ?: return null
+                } else {
+                    total += if (it.isNull(sizeCol)) 0L else it.getLong(sizeCol)
+                }
+            }
+            return total
+        }
+    }
+
+    private companion object {
+        val CHILD_PROJECTION = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_SIZE,
+        )
     }
 }

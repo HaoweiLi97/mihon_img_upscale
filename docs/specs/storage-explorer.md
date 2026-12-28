@@ -34,9 +34,17 @@ be deleted at will, independent of DB/name matching.
      Deleting a backup keeps the upscaled chapter files and marker; the chapter loses its
      **Enhanced** tag and restore ability (tag is derived from backup presence).
 - **Header**: total size of both sections, title/chapter counts.
-- **Sizing**: rows appear first with counts; sizes are computed progressively in the background
-  (chapter sizes included in the title total); no blocking full scan before first paint.
-- **Sorting**: titles by size descending (name while sizes unknown); chapters in on-disk order.
+- **Loading screen**: the whole Downloads + Upscale originals scan (listing plus every title's
+  size) runs behind a full-screen loading indicator; the list appears only once totals are known.
+- **Storage usage pie**: donut chart at the top of Downloads showing the top 6 titles plus an
+  "Other (N titles)" slice, with a colour-keyed legend of sizes; the centre shows the downloads
+  total. Each Downloads row also shows its share of the downloads total (e.g. `12.2%`).
+- **Cover art**: title rows show the library cover (via the existing `MangaCover` model) when the
+  folder maps to a library title, otherwise a folder placeholder.
+- **Sizing**: computed with one SAF child-documents query per directory (cursor carries each
+  child's size) instead of a `length()` query per file; falls back to per-file sizing when the
+  URI is not a document tree. Results are sorted once before display.
+- **Sorting**: titles by size descending, then name; chapters in on-disk order.
 - **Delete**: title-level and entry-level in both sections, each behind a confirm dialog.
   Deletion works on the `UniFile` path directly (any entry, DB-independent), then refreshes
   `DownloadCache` so library badges and chapter downloaded indicators update immediately.

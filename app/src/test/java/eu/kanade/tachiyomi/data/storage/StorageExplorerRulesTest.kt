@@ -50,6 +50,37 @@ class StorageExplorerRulesTest {
     }
 
     @Test
+    fun `pie slices keep the top entries and group the remainder as other`() {
+        val entries = (1..8).map { "Title $it" to it * 100L }
+        val slices = StorageExplorerRules.buildPieSlices(entries, maxSlices = 6)
+        assertEquals(7, slices.size)
+        assertEquals((8 downTo 3).map { "Title $it" }, slices.dropLast(1).map { it.label })
+        val other = slices.last()
+        assertTrue(other.isOther)
+        assertEquals(2, other.otherCount)
+        assertEquals(300L, other.bytes)
+    }
+
+    @Test
+    fun `pie slices skip zero sized entries and do not add other when everything fits`() {
+        val slices = StorageExplorerRules.buildPieSlices(
+            listOf("A" to 50L, "Empty" to 0L, "B" to 20L),
+            maxSlices = 6,
+        )
+        assertEquals(listOf("A", "B"), slices.map { it.label })
+        assertEquals(listOf(50L, 20L), slices.map { it.bytes })
+        assertTrue(slices.none { it.isOther })
+    }
+
+    @Test
+    fun `share percentages are relative to the given total`() {
+        assertEquals("25.0%", StorageExplorerRules.formatSharePercent(50L, 200L))
+        assertEquals("0.0%", StorageExplorerRules.formatSharePercent(0L, 200L))
+        assertEquals("<0.1%", StorageExplorerRules.formatSharePercent(1L, 5_000_000L))
+        assertNull(StorageExplorerRules.formatSharePercent(10L, 0L))
+    }
+
+    @Test
     fun `entry not matching any generated chapter name is a leftover`() {
         val valid = setOf(
             "www.mangagoku.com_Chapter 115_abc123",
