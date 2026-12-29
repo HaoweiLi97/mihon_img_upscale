@@ -23,7 +23,6 @@ import androidx.glance.unit.ColorProvider
 import coil3.annotation.ExperimentalCoilApi
 import coil3.asDrawable
 import coil3.imageLoader
-import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.transformations
 import coil3.size.Precision
@@ -34,6 +33,8 @@ import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.util.system.dpToPx
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.DateTimeUnit
@@ -51,6 +52,7 @@ import tachiyomi.presentation.widget.components.UpdatesWidget
 import tachiyomi.presentation.widget.util.appWidgetBackgroundRadius
 import tachiyomi.presentation.widget.util.calculateRowAndColumnCount
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 @HasMemberInjections
@@ -97,6 +99,10 @@ abstract class BaseUpdatesGridGlanceWidget : GlanceAppWidget() {
             val flow = remember {
                 getUpdates
                     .subscribe(false, DateLimit)
+                    // Library updates write chapters continuously; coalesce the burst into one
+                    // refresh once the writes settle instead of reloading covers on every write.
+                    .debounce(WIDGET_REFRESH_DEBOUNCE.seconds)
+                    .distinctUntilChanged()
                     .map { rawData ->
                         rawData.prepareData(context, rowCount, columnCount)
                     }
@@ -137,7 +143,6 @@ abstract class BaseUpdatesGridGlanceWidget : GlanceAppWidget() {
                                 lastModified = updatesView.coverData.lastModified,
                             ),
                         )
-                        .memoryCachePolicy(CachePolicy.DISABLED)
                         .precision(Precision.EXACT)
                         .size(widthPx, heightPx)
                         .scale(Scale.FILL)
@@ -159,6 +164,8 @@ abstract class BaseUpdatesGridGlanceWidget : GlanceAppWidget() {
     }
 
     companion object {
+        private const val WIDGET_REFRESH_DEBOUNCE = 2
+
         val DateLimit: Instant
             get() = Clock.System.now().minus(3, DateTimeUnit.MONTH, TimeZone.currentSystemDefault())
     }
