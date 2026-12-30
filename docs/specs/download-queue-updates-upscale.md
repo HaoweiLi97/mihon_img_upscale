@@ -43,12 +43,11 @@ returns to "1 active" and `Pause`.
   for downloaded update rows from `UpscaleManager.enhancedChapterIdsForUpdates` (backup folder
   presence), refreshed when the updates list or `UpscaleManager.changes` changes.
 - `UpdatesUiItem` shows the `Enhanced` label (`upscale_chapter_label`) next to the chapter name
-  for enhanced rows, and an Upscale icon button (`action_upscale`, Photo icon) for downloaded
-  chapters that are not yet enhanced.
-- Tapping the row action or choosing Upscale in selection mode opens the existing
-  `UpscaleChaptersDialog` with the category-based recommended method first; selecting a
-  method enqueues `UpscaleWorker` per manga. Selection mode also offers Restore for enhanced
-  chapters, matching the manga screen.
+  for enhanced rows; there is no inline Upscale button on the row.
+- Long-pressing rows into selection mode shows the Upscale action in the bottom action menu
+  (alongside Restore for enhanced chapters), matching the manga screen. Choosing Upscale opens
+  the existing `UpscaleChaptersDialog` with the category-based recommended method first;
+  selecting a method enqueues `UpscaleWorker` per manga.
 
 ### 4. Batch upscale quality on long pages
 
@@ -69,4 +68,5 @@ page instead of failing the chapter.
 - On device (Pixel 9 Pro Fold): Dr. Choi Tae-Soo ch. 327 (17 pages incl. 720x13105 strips)
   upscaled with Real-ESRGAN Anime; tall pages now encode at up to 16382px tall (900x16382,
   1178x16382, 1440x10584, ...) instead of 176x3200, and the `Enhanced` label appears next to
-  the chapter; Updates tab shows the Upscale row action.
+  the chapter; Updates tab shows the Enhanced label and offers Upscale in the long-press
+  selection menu.

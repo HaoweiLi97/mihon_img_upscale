@@ -147,7 +147,6 @@ fun UpdateScreen(
                                 onClickCover = onClickCover,
                                 onClickUpdate = onOpenChapter,
                                 onDownloadChapter = onDownloadChapter,
-                                onUpscaleClick = { onUpscaleClicked(listOf(it)) },
                             )
                         }
                     }
