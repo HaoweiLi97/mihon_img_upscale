@@ -223,6 +223,52 @@ class UpscaleManager(
         }
 
     /**
+     * Removes the backed-up originals of chapters that were deleted from downloads, so deleting an
+     * enhanced chapter does not leave its original images behind in `upscale-originals/`.
+     */
+    suspend fun deleteOriginals(manga: Manga, source: Source, chapters: List<Chapter>): Unit =
+        withContext(Dispatchers.IO) {
+            if (chapters.isEmpty()) return@withContext
+            val backupDir = existingOriginalsDirectoryFor(manga, source) ?: return@withContext
+            var removed = false
+            for (chapter in chapters) {
+                var chapterRemoved = false
+                val names = downloadProvider.getValidChapterDirNames(
+                    chapter.name,
+                    chapter.scanlator,
+                    chapter.url,
+                )
+                for (name in names) {
+                    val backup = backupDir.findFile(name) ?: continue
+                    if (backup.exists()) {
+                        deleteBackupAndPrune(backup)
+                        chapterRemoved = true
+                        removed = true
+                    }
+                }
+                if (chapterRemoved) clearEnhancementCache(chapter)
+            }
+            if (removed) _changes.tryEmit(Unit)
+        }
+
+    /** Removes all backed-up originals of a manga whose downloads were deleted. */
+    suspend fun deleteOriginalsForManga(manga: Manga, source: Source): Unit =
+        withContext(Dispatchers.IO) {
+            val root = storageManager.getUpscaleOriginalsDirectory() ?: return@withContext
+            val sourceDir = root.findFile(downloadProvider.getSourceDirName(source)) ?: return@withContext
+            val mangaDir = sourceDir.findFile(downloadProvider.getMangaDirName(manga.title))
+                ?: return@withContext
+            if (!mangaDir.exists()) return@withContext
+            val deleted = runCatching { mangaDir.delete() }.getOrDefault(false)
+            if (deleted) {
+                if (sourceDir.listFiles().orEmpty().isEmpty()) sourceDir.delete()
+                _changes.tryEmit(Unit)
+            } else {
+                logcat(LogPriority.WARN) { "UpscaleManager: failed to delete originals for ${manga.title}" }
+            }
+        }
+
+    /**
      * Restores the backed-up original over a batch-upscaled chapter and removes the backup.
      */
     suspend fun restoreChapter(manga: Manga, source: Source, chapter: Chapter): Boolean = withContext(Dispatchers.IO) {
@@ -293,17 +339,20 @@ class UpscaleManager(
                     upscaledAny = true
                 }
             }
+            if (upscaledAny) writeMarker(entry)
         } catch (e: CancellationException) {
-            restoreEntry(entry, backup)
+            if (restoreEntry(entry, backup)) deleteBackupAndPrune(backup)
             throw e
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e) { "UpscaleManager: directory upscale failed for ${chapter.name}" }
-            restoreEntry(entry, backup)
+            if (restoreEntry(entry, backup)) deleteBackupAndPrune(backup)
             return Outcome.Failed(e.message ?: e.javaClass.simpleName)
         }
-        if (!upscaledAny) return Outcome.Skipped("no pages upscaled")
+        if (!upscaledAny) {
+            deleteBackupAndPrune(backup)
+            return Outcome.Skipped("no pages upscaled")
+        }
 
-        writeMarker(entry)
         clearEnhancementCache(chapter)
         return Outcome.Upscaled
     }
@@ -317,11 +366,11 @@ class UpscaleManager(
     ): Outcome {
         val name = entry.name.orEmpty()
         val parent = entry.parentFile ?: return Outcome.Failed("no parent directory")
-        val backup = ensureFileBackup(entry, backupDir) ?: return Outcome.Failed("backup failed")
 
         val tempName = name + Downloader.TMP_DIR_SUFFIX
         parent.findFile(tempName)?.delete()
         val temp = parent.createFile(tempName) ?: return Outcome.Failed("could not create temp archive")
+        var backup: UniFile? = null
         try {
             val outcome = entry.archiveReader(context).use { reader ->
                 val entryNames = reader.useEntries { sequence ->
@@ -347,7 +396,9 @@ class UpscaleManager(
                             writer.writeBytes(entryName, bytes)
                         }
                     }
-                    writer.writeBytes(UPSCALE_MARKER_NAME, UPSCALE_MARKER_CONTENT.toByteArray())
+                    if (upscaledAny) {
+                        writer.writeBytes(UPSCALE_MARKER_NAME, UPSCALE_MARKER_CONTENT.toByteArray())
+                    }
                 }
                 if (upscaledAny) Outcome.Upscaled else Outcome.Skipped("no pages upscaled")
             }
@@ -355,8 +406,14 @@ class UpscaleManager(
                 temp.delete()
                 return outcome
             }
+            backup = ensureFileBackup(entry, backupDir)
+            if (backup == null) {
+                temp.delete()
+                return Outcome.Failed("backup failed")
+            }
             if (!entry.delete()) {
                 temp.delete()
+                deleteBackupAndPrune(backup)
                 return Outcome.Failed("could not replace chapter archive")
             }
             finalizeDownloadFile(temp, parent, name)
@@ -364,11 +421,12 @@ class UpscaleManager(
             return Outcome.Upscaled
         } catch (e: CancellationException) {
             temp.delete()
+            backup?.let { if (restoreEntry(entry, it)) deleteBackupAndPrune(it) }
             throw e
         } catch (e: Exception) {
             temp.delete()
             logcat(LogPriority.ERROR, e) { "UpscaleManager: CBZ upscale failed for ${chapter.name}" }
-            runCatching { restoreEntry(entry, backup) }
+            backup?.let { if (restoreEntry(entry, it)) deleteBackupAndPrune(it) }
             return Outcome.Failed(e.message ?: e.javaClass.simpleName)
         }
     }
@@ -499,25 +557,42 @@ class UpscaleManager(
         return true
     }
 
-    private fun restoreEntry(entry: UniFile, backup: UniFile) {
-        runCatching {
+    private fun restoreEntry(entry: UniFile, backup: UniFile): Boolean {
+        return try {
             if (entry.isDirectory) {
                 entry.listFiles().orEmpty().forEach { it.delete() }
-                copyDirectory(backup, entry)
+                if (!copyDirectory(backup, entry)) throw IOException("incomplete rollback")
             } else {
                 val parent = entry.parentFile
                 val name = entry.name
                 if (parent != null && name != null) {
                     entry.delete()
-                    val target = parent.createFile(name)
-                    if (target != null) {
-                        backup.openInputStream().use { input ->
-                            target.openOutputStream().use { output -> input.copyTo(output) }
-                        }
+                    val target = parent.createFile(name) ?: throw IOException("cannot recreate $name")
+                    backup.openInputStream().use { input ->
+                        target.openOutputStream().use { output -> input.copyTo(output) }
                     }
                 }
             }
-        }.onFailure { logcat(LogPriority.ERROR, it) { "UpscaleManager: rollback failed" } }
+            true
+        } catch (e: Exception) {
+            logcat(LogPriority.ERROR, e) { "UpscaleManager: rollback failed" }
+            false
+        }
+    }
+
+    /** Deletes a backup file/directory and prunes empty manga/source folders it leaves behind. */
+    private fun deleteBackupAndPrune(backup: UniFile) {
+        runCatching {
+            if (backup.exists()) backup.delete()
+            val mangaDir = backup.parentFile
+            if (mangaDir != null && mangaDir.listFiles().orEmpty().isEmpty()) {
+                mangaDir.delete()
+                val sourceDir = mangaDir.parentFile
+                if (sourceDir != null && sourceDir.listFiles().orEmpty().isEmpty()) {
+                    sourceDir.delete()
+                }
+            }
+        }.onFailure { logcat(LogPriority.WARN, it) { "UpscaleManager: failed to remove backup" } }
     }
 
     private fun clearEnhancementCache(chapter: Chapter) {

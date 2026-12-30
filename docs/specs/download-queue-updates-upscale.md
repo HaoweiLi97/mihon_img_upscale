@@ -75,6 +75,16 @@ build its topology from `__kmp_xproc` while `__kmp_avail_proc` counts only onlin
 `configure_android_openmp()` now sets `KMP_AFFINITY=none` (still affinity-capable, no binding)
 with `KMP_TOPOLOGY_METHOD=flat`, so topology and masks use the same process mask.
 
+### 6. Cleanup of upscale originals
+
+`DownloadManager.deleteChapters()`/`deleteManga()` only removed download folders, leaving the
+matching backup under `upscale-originals/` behind forever (and empty manga/source folders).
+Deleting an enhanced chapter now also deletes its backup directory/file and prunes empty
+backup folders; deleting a manga removes its whole backup folder. Cancelled or failed
+enhancements also drop the backup after a successful rollback (CBZ backups are only created
+right before the archive is replaced), so a chapter that is not actually enhanced never keeps
+a stale backup that would show as `Enhanced`.
+
 ## Verification
 
 - Unit tests: `UpscaleArtifactsTest` (batch prescale cases), `UpscaleMethodTest`,
@@ -85,3 +95,6 @@ with `KMP_TOPOLOGY_METHOD=flat`, so topology and masks use the same process mask
   Enhanced label and offers Upscale in the long-press selection menu. Progress: Reborn Rich
   ch. 244 showed `Enhancing 0%` -> `1%` -> `2%` -> `4%` -> `5%` -> `7%` in both the Updates row
   and the manga chapter list during a Real-ESRGAN run.
+- Deletion: enhanced The Regressed Mercenary's Machinations ch. 109 (22 pages), deleted it via
+  the chapter selection menu; its download folder, `upscale-originals/.../Chapter
+  109_2d057b`, and the now-empty backup manga folder were all gone afterwards.

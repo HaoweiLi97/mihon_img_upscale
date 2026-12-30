@@ -6,6 +6,7 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.tachiyomi.data.upscale.UpscaleManager
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -55,6 +56,7 @@ class DownloadManager(
     private val downloadPreferences: DownloadPreferences,
     private val downloader: Downloader,
     private val pendingDeleter: DownloadPendingDeleter,
+    private val upscaleManager: UpscaleManager,
 ) {
 
     val queueState
@@ -360,6 +362,7 @@ class DownloadManager(
 
             val (mangaDirs, chapterDirs) = provider.findChapterDirs(filteredChapters, manga, source)
             chapterDirs.forEach { it.delete() }
+            upscaleManager.deleteOriginals(manga, source, filteredChapters)
             cache.removeChapters(filteredChapters, manga)
 
             // Delete manga directories if empty
@@ -383,6 +386,7 @@ class DownloadManager(
                 downloader.removeFromQueue(manga)
             }
             provider.findMangaDirs(manga.title, source).forEach { it.delete() }
+            upscaleManager.deleteOriginalsForManga(manga, source)
             cache.removeManga(manga)
             deleteEmptySourceDirectories(source)
         }
