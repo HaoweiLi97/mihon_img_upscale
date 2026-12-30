@@ -43,6 +43,8 @@ object Notifications {
     const val CHANNEL_CLOUD_SYNC_PROGRESS = "cloud_sync_progress_channel"
     const val CHANNEL_TRANSFER_STATUS = "transfer_status_channel"
     const val ID_TRANSFER_STATUS = -207
+    const val CHANNEL_UPSCALE_PROGRESS = "upscale_progress_channel"
+    const val ID_UPSCALE_PROGRESS = -801
 
     /**
      * Notification channel and ids used by the library updater.
@@ -154,6 +156,10 @@ object Notifications {
                 buildNotificationChannel(CHANNEL_TRANSFER_STATUS, IMPORTANCE_LOW) {
                     setName(context.stringResource(MR.strings.transfer_status_title))
                     setGroup(GROUP_DOWNLOADER)
+                    setShowBadge(false)
+                },
+                buildNotificationChannel(CHANNEL_UPSCALE_PROGRESS, IMPORTANCE_LOW) {
+                    setName(context.stringResource(MR.strings.upscale_notification_channel))
                     setShowBadge(false)
                 },
                 buildNotificationChannel(CHANNEL_BACKUP_RESTORE_PROGRESS, IMPORTANCE_LOW) {

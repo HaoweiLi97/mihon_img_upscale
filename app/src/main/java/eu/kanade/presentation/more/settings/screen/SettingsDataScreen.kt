@@ -51,6 +51,7 @@ import eu.kanade.tachiyomi.data.backup.create.BackupCreateWorker
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreWorker
 import eu.kanade.tachiyomi.data.export.LibraryExporter
 import eu.kanade.tachiyomi.data.export.LibraryExporter.ExportOptions
+import eu.kanade.tachiyomi.ui.storage.StorageExplorerScreen
 import eu.kanade.tachiyomi.util.system.DeviceUtil
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.system.workManager
@@ -282,6 +283,7 @@ object SettingsDataScreen : SearchableSettings {
     private fun getDataGroup(): Preference.PreferenceGroup {
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
+        val navigator = LocalNavigator.currentOrThrow
         val libraryPreferences = remember { context.appGraph.libraryPreferences }
 
         val chapterCache = remember { context.appGraph.chapterCache }
@@ -304,6 +306,12 @@ object SettingsDataScreen : SearchableSettings {
                         },
                     )
                 },
+
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(MR.strings.storage_explorer),
+                    subtitle = stringResource(MR.strings.storage_explorer_pref_subtitle),
+                    onClick = { navigator.push(StorageExplorerScreen) },
+                ),
 
                 Preference.PreferenceItem.TextPreference(
                     title = stringResource(MR.strings.pref_clear_chapter_cache),

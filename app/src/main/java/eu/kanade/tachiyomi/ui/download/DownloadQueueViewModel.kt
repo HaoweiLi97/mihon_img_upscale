@@ -23,6 +23,7 @@ class DownloadQueueViewModel(
     val downloads = downloadManager.queueState
     val uploads = downloadManager.uploadQueueState
     val isDownloaderRunning get() = downloadManager.isDownloadQueueRunning
+    val isDownloaderRunningFlow get() = downloadManager.isDownloaderRunning
     val statusFlow get() = downloadManager.statusFlow()
     val progressFlow get() = downloadManager.progressFlow()
 

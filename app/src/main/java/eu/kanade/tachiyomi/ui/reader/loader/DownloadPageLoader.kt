@@ -5,6 +5,7 @@ import android.net.Uri
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
+import eu.kanade.tachiyomi.data.upscale.UPSCALE_MARKER_NAME
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
@@ -39,7 +40,7 @@ internal class DownloadPageLoader(
         return if (chapterPath?.isFile == true) {
             getPagesFromArchive(chapterPath)
         } else {
-            getPagesFromDirectory()
+            getPagesFromDirectory(chapterPath)
         }
     }
 
@@ -59,16 +60,22 @@ internal class DownloadPageLoader(
             ArchivePageLoader(file.archiveReader(context))
         }
         archivePageLoader = loader
-        return loader.getPages()
+        val pages = loader.getPages()
+        if ((loader as? ArchivePageLoader)?.upscaled == true) {
+            pages.forEach { it.isUpscaled = true }
+        }
+        return pages
     }
 
-    private suspend fun getPagesFromDirectory(): List<ReaderPage> {
+    private suspend fun getPagesFromDirectory(chapterPath: UniFile?): List<ReaderPage> {
+        val upscaled = chapterPath?.isDirectory == true && chapterPath.findFile(UPSCALE_MARKER_NAME) != null
         val pages = downloadManager.buildPageList(source, manga, chapter.chapter)
         return pages.map { page ->
             ReaderPage(page.index, page.url, page.imageUrl) {
                 context.contentResolver.openInputStream(page.uri ?: Uri.EMPTY)!!
             }.apply {
                 status = Page.State.Ready
+                isUpscaled = upscaled
             }
         }
     }
@@ -78,7 +85,7 @@ internal class DownloadPageLoader(
     override suspend fun loadPage(page: ReaderPage) {
         archivePageLoader?.loadPage(page)
 
-        if (preferences.realCuganEnabled().get()) {
+        if (preferences.realCuganEnabled().get() && !page.isUpscaled) {
             ImageEnhancer.enhance(context, page)
         }
     }

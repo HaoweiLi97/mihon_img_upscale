@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cafe.adriel.voyager.navigator.LocalNavigator
@@ -15,6 +16,7 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.LocalTabNavigator
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import dev.zacsweers.metrox.viewmodel.metroViewModel
+import eu.kanade.presentation.manga.components.UpscaleChaptersDialog
 import eu.kanade.presentation.updates.UpdateScreen
 import eu.kanade.presentation.updates.UpdatesDeleteConfirmationDialog
 import eu.kanade.presentation.updates.UpdatesFilterDialog
@@ -57,9 +59,14 @@ data object UpdatesTab : Tab {
         val viewModel = metroViewModel<UpdatesViewModel>()
         val settingsViewModel = metroViewModel<UpdatesSettingsViewModel>()
         val state by viewModel.state.collectAsStateWithLifecycle()
+        val activeUpscales by viewModel.upscaleProgress.collectAsStateWithLifecycle()
+        val upscalePercentById = remember(activeUpscales) {
+            activeUpscales.mapValues { it.value.percent }
+        }
 
         UpdateScreen(
             state = state,
+            upscaleProgress = upscalePercentById,
             snackbarHostState = viewModel.snackbarHostState,
             lastUpdated = viewModel.lastUpdated,
             onClickCover = { item -> navigator.push(MangaScreen(item.update.mangaId)) },
@@ -78,6 +85,8 @@ data object UpdatesTab : Tab {
             onCalendarClicked = { navigator.push(UpcomingScreen()) },
             onFilterClicked = viewModel::showFilterDialog,
             hasActiveFilters = state.hasActiveFilters,
+            onUpscaleClicked = viewModel::showUpscaleDialog,
+            onRestoreClicked = viewModel::restoreChapters,
         )
 
         val onDismissDialog = { viewModel.setDialog(null) }
@@ -92,6 +101,16 @@ data object UpdatesTab : Tab {
                 UpdatesFilterDialog(
                     onDismissRequest = onDismissDialog,
                     viewModel = settingsViewModel,
+                )
+            }
+            is UpdatesViewModel.Dialog.UpscaleChapters -> {
+                UpscaleChaptersDialog(
+                    recommended = dialog.recommended,
+                    onDismissRequest = onDismissDialog,
+                    onSelect = { method ->
+                        onDismissDialog()
+                        viewModel.upscaleChapters(dialog.items, method)
+                    },
                 )
             }
             null -> {}

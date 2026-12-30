@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.updates.interactor.GetUpdates
+import kotlin.time.Duration.Companion.seconds
 
 @Inject
 class WidgetManager(
@@ -57,6 +59,9 @@ class WidgetManager(
                     emptyFlow()
                 }
             }
+            // A library update produces a burst of updates-query emissions; refresh the widgets
+            // once after the burst settles instead of for every write.
+            .debounce(WIDGET_UPDATE_DEBOUNCE.seconds)
             .distinctUntilChanged { old, new ->
                 old.second == new.second &&
                     old.first.map { it.chapterId }.toSet() == new.first.map { it.chapterId }.toSet()
@@ -73,6 +78,8 @@ class WidgetManager(
     }
 
     companion object {
+        private const val WIDGET_UPDATE_DEBOUNCE = 2
+
         private val widgets: List<GlanceAppWidget>
             get() = listOf(UpdatesGridGlanceWidget(), UpdatesGridCoverScreenGlanceWidget())
 

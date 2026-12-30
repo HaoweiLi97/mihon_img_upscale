@@ -62,6 +62,8 @@ internal fun MangaChapterListItem(
     read: Boolean,
     bookmark: Boolean,
     selected: Boolean,
+    isUpscaled: Boolean,
+    enhanceProgress: Int?,
     downloadIndicatorEnabled: Boolean,
     cloudStatus: CloudSyncStatus?,
     downloadStateProvider: () -> Download.State,
@@ -141,9 +143,27 @@ internal fun MangaChapterListItem(
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                         onTextLayout = { textHeight = it.size.height },
                         color = LocalContentColor.current.copy(alpha = if (read) DISABLED_ALPHA else 1f),
                     )
+                    if (enhanceProgress != null) {
+                        Text(
+                            text = stringResource(MR.strings.upscale_progress_label, enhanceProgress),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    } else if (isUpscaled) {
+                        Text(
+                            text = stringResource(MR.strings.upscale_chapter_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
                 }
 
                 Row {

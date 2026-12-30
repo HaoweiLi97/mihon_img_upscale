@@ -29,6 +29,7 @@ import eu.kanade.tachiyomi.data.download.LibraryCloudSync
 import eu.kanade.tachiyomi.data.library.LibraryUpdateWorker
 import eu.kanade.tachiyomi.data.library.MetadataUpdateWorker
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
+import eu.kanade.tachiyomi.data.upscale.UpscaleManager
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.updater.AppUpdateChecker
 import eu.kanade.tachiyomi.extension.ExtensionManager
@@ -113,6 +114,7 @@ interface AppGraph : ViewModelGraph {
     val oneDriveAuth: eu.kanade.tachiyomi.data.download.OneDriveAuth
     val downloadManager: DownloadManager
     val libraryCloudSync: LibraryCloudSync
+    val upscaleManager: UpscaleManager
 
     val updateChecker: AppUpdateChecker
 

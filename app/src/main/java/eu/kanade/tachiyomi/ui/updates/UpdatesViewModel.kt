@@ -23,6 +23,10 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.library.LibraryUpdateWorker
+import eu.kanade.tachiyomi.data.upscale.UpscaleManager
+import eu.kanade.tachiyomi.data.upscale.UpscaleMethod
+import eu.kanade.tachiyomi.data.upscale.UpscaleWorker
+import eu.kanade.tachiyomi.data.upscale.recommendedUpscaleMethod
 import eu.kanade.tachiyomi.util.lang.toLocalDate
 import eu.kanade.tachiyomi.util.system.workManager
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +42,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -55,6 +60,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.UpdateChapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
+import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.applyFilter
@@ -81,6 +87,8 @@ class UpdatesViewModel(
     private val getChapter: GetChapter,
     private val libraryPreferences: LibraryPreferences,
     private val updatesPreferences: UpdatesPreferences,
+    private val getCategories: GetCategories,
+    private val upscaleManager: UpscaleManager,
 ) : ViewModel() {
 
     private val subscriberGate = SubscriberGate()
@@ -89,6 +97,8 @@ class UpdatesViewModel(
 
     private val _events: Channel<Event> = Channel(Int.MAX_VALUE)
     val events: Flow<Event> = _events.receiveAsFlow()
+
+    val upscaleProgress = upscaleManager.activeProgress
 
     val lastUpdated by libraryPreferences.lastUpdatedTimestamp.asState(viewModelScope)
 
@@ -189,13 +199,34 @@ class UpdatesViewModel(
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope + subscriberGate, SharingStarted.Eagerly, null)
 
-    val state: StateFlow<State> = combine(
+    private val enhancedChapterIds: Flow<Set<Long>> = combine(
         updateItems,
+        upscaleManager.changes.onStart { emit(Unit) },
+    ) { items, _ ->
+        val downloaded = items.orEmpty()
+            .filter { it.downloadStateProvider() == Download.State.DOWNLOADED }
+            .map { it.update }
+        if (downloaded.isEmpty()) {
+            emptySet()
+        } else {
+            upscaleManager.enhancedChapterIdsForUpdates(downloaded)
+        }
+    }
+        .flowOn(Dispatchers.IO)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope + subscriberGate, SharingStarted.WhileSubscribed(5_000), emptySet())
+
+    private val itemsWithEnhancement = combine(updateItems, enhancedChapterIds) { items, enhancedIds ->
+        items to enhancedIds
+    }
+
+    val state: StateFlow<State> = combine(
+        itemsWithEnhancement,
         selectedChapterIds,
         queuedDownloadStates.pausedWhileUnsubscribed(),
         dialog,
         hasActiveFilters,
-    ) { items, selectedIds, downloads, dialog, hasActiveFilters ->
+    ) { (items, enhancedIds), selectedIds, downloads, dialog, hasActiveFilters ->
         State(
             isLoading = items == null,
             hasActiveFilters = hasActiveFilters,
@@ -203,6 +234,7 @@ class UpdatesViewModel(
                 val downloadState = downloads[item.update.chapterId]
                 item.copy(
                     selected = item.update.chapterId in selectedIds,
+                    isUpscaled = item.update.chapterId in enhancedIds,
                     downloadStateProvider = if (downloadState != null) {
                         { downloadState }
                     } else {
@@ -368,6 +400,50 @@ class UpdatesViewModel(
         toggleAllSelection(false)
     }
 
+    fun showUpscaleDialog(items: List<UpdatesItem>) {
+        val targets = items.filter { it.downloadStateProvider() == Download.State.DOWNLOADED }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            val categoryNames = targets
+                .map { it.update.mangaId }
+                .distinct()
+                .flatMap { mangaId -> getCategories.await(mangaId).map { it.name } }
+            dialog.update {
+                Dialog.UpscaleChapters(
+                    items = targets,
+                    recommended = recommendedUpscaleMethod(categoryNames),
+                )
+            }
+        }
+    }
+
+    fun upscaleChapters(items: List<UpdatesItem>, method: UpscaleMethod) {
+        items.groupBy { it.update.mangaId }.forEach { (mangaId, updates) ->
+            UpscaleWorker.enqueue(
+                context = context,
+                mangaId = mangaId,
+                chapterIds = updates.map { it.update.chapterId },
+                method = method,
+                mangaTitle = updates.first().update.mangaTitle,
+            )
+        }
+        toggleAllSelection(false)
+    }
+
+    fun restoreChapters(items: List<UpdatesItem>) {
+        appScope.launch {
+            for ((mangaId, updates) in items.groupBy { it.update.mangaId }) {
+                val manga = getManga.await(mangaId) ?: continue
+                val source = sourceManager.getOrStub(manga.source)
+                for (update in updates) {
+                    val chapter = getChapter.await(update.update.chapterId) ?: continue
+                    upscaleManager.restoreChapter(manga, source, chapter)
+                }
+            }
+        }
+        toggleAllSelection(false)
+    }
+
     fun showConfirmDeleteChapters(updatesItem: List<UpdatesItem>) {
         setDialog(Dialog.DeleteConfirmation(updatesItem))
     }
@@ -523,6 +599,7 @@ class UpdatesViewModel(
     sealed interface Dialog {
         data class DeleteConfirmation(val toDelete: List<UpdatesItem>) : Dialog
         data object FilterSheet : Dialog
+        data class UpscaleChapters(val items: List<UpdatesItem>, val recommended: UpscaleMethod) : Dialog
     }
 
     sealed interface Event {
@@ -545,4 +622,5 @@ data class UpdatesItem(
     val downloadStateProvider: () -> Download.State,
     val downloadProgressProvider: () -> Int,
     val selected: Boolean = false,
+    val isUpscaled: Boolean = false,
 )

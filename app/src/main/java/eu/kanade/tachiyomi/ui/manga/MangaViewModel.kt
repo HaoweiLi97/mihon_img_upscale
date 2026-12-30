@@ -41,6 +41,10 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.CloudStorageReleaseWorker
 import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.data.upscale.UpscaleManager
+import eu.kanade.tachiyomi.data.upscale.UpscaleMethod
+import eu.kanade.tachiyomi.data.upscale.UpscaleWorker
+import eu.kanade.tachiyomi.data.upscale.recommendedUpscaleMethod
 import eu.kanade.tachiyomi.data.download.LibraryCloudSync
 import eu.kanade.tachiyomi.data.download.activeCloudSyncTarget
 import eu.kanade.tachiyomi.data.download.cloudSyncSettingsChanges
@@ -150,7 +154,10 @@ class MangaViewModel(
     private val sourceManager: SourceManager,
     private val refreshTracks: RefreshTracks,
     private val coverCache: CoverCache,
+    private val upscaleManager: UpscaleManager,
 ) : ViewModel() {
+
+    val upscaleProgress = upscaleManager.activeProgress
 
     private val cloudSyncSettings = downloadPreferences.cloudSyncSettingsChanges()
 
@@ -307,13 +314,17 @@ class MangaViewModel(
             .distinctUntilChanged(),
         downloadCache.changes.pausedWhileUnsubscribed(),
         downloadManager.queueState.pausedWhileUnsubscribed(),
-        merge(cloudSyncSettings, downloadPreferences.cloudUploadedChapterIds().changes().map { Unit })
-            .pausedWhileUnsubscribed(),
+        merge(
+            cloudSyncSettings,
+            downloadPreferences.cloudUploadedChapterIds().changes().map { Unit },
+            upscaleManager.changes,
+        ).pausedWhileUnsubscribed(),
     ) { (manga, chapters), _, _, _ ->
+        val source = sourceManager.getOrStub(manga.source)
         MangaAndChapters(
             manga = manga,
-            source = sourceManager.getOrStub(manga.source),
-            chapters = chapters.toChapterListItems(manga),
+            source = source,
+            chapters = chapters.toChapterListItems(manga, source),
         )
     }
 
@@ -696,10 +707,11 @@ class MangaViewModel(
         return downloadProgress[chapterId] ?: 0
     }
 
-    private suspend fun List<Chapter>.toChapterListItems(manga: Manga): List<ChapterList.Item> {
+    private suspend fun List<Chapter>.toChapterListItems(manga: Manga, source: Source): List<ChapterList.Item> {
         val isLocal = manga.isLocal()
         val queuedDownloads = if (isLocal) emptyMap() else downloadManager.getQueuedDownloadsByChapterId()
         val downloadedChapterIds = if (isLocal) emptySet() else downloadManager.getDownloadedChapterIds(this, manga)
+        val upscaledChapterIds = if (isLocal) emptySet() else upscaleManager.enhancedChapterIds(manga, source, this)
         val cloudTarget = downloadPreferences.activeCloudSyncTarget()?.id
         return map { chapter ->
             val activeDownload = queuedDownloads[chapter.id]
@@ -714,6 +726,7 @@ class MangaViewModel(
                 chapter = chapter,
                 downloadState = downloadState,
                 isUploadedToCloud = downloadPreferences.isChapterUploadedToCloud(chapter.id, cloudTarget),
+                isUpscaled = chapter.id in upscaledChapterIds,
             )
         }
     }
@@ -972,6 +985,33 @@ class MangaViewModel(
      *
      * @param chapters the list of chapters to delete.
      */
+    fun showUpscaleDialog(chapters: List<Chapter>) {
+        val manga = successState?.manga ?: return
+        viewModelScope.launch {
+            val categoryNames = getCategories.await(manga.id).map { it.name }
+            dialog.value = Dialog.UpscaleChapters(
+                chapters = chapters,
+                recommended = recommendedUpscaleMethod(categoryNames),
+            )
+        }
+    }
+
+    fun upscaleChapters(chapters: List<Chapter>, method: UpscaleMethod) {
+        val manga = successState?.manga ?: return
+        UpscaleWorker.enqueue(context, manga.id, chapters.map { it.id }, method, manga.title)
+        toggleAllSelection(false)
+    }
+
+    fun restoreChapters(chapters: List<Chapter>) {
+        val state = successState ?: return
+        toggleAllSelection(false)
+        appScope.launch {
+            chapters.forEach { chapter ->
+                upscaleManager.restoreChapter(state.manga, state.source, chapter)
+            }
+        }
+    }
+
     fun deleteChapters(chapters: List<Chapter>) {
         val state = successState ?: return
         // Outlives the screen, which the delete dialog usually closes along with
@@ -1167,6 +1207,7 @@ class MangaViewModel(
             val initialSelection: List<CheckboxState<Category>>,
         ) : Dialog
         data class DeleteChapters(val chapters: List<Chapter>) : Dialog
+        data class UpscaleChapters(val chapters: List<Chapter>, val recommended: UpscaleMethod) : Dialog
         data class DuplicateManga(val manga: Manga, val duplicates: List<MangaWithChapterCount>) : Dialog
         data class Migrate(val target: Manga, val current: Manga) : Dialog
         data class SetFetchInterval(val manga: Manga) : Dialog
@@ -1323,6 +1364,7 @@ sealed class ChapterList {
         val downloadState: Download.State,
         val isUploadedToCloud: Boolean = false,
         val selected: Boolean = false,
+        val isUpscaled: Boolean = false,
     ) : ChapterList() {
         val id = chapter.id
         val isDownloaded = downloadState == Download.State.DOWNLOADED

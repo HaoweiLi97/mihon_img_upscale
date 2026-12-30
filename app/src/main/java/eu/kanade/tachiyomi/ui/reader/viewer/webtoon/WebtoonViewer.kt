@@ -280,6 +280,12 @@ class WebtoonViewer(val activity: ReaderActivity, val isContinuous: Boolean = tr
         val item = adapter.items.getOrNull(position)
         val allowPreload = checkAllowPreload(item as? ReaderPage)
         if (item != null && currentPage != item) {
+            // A full-height transition can win the most-visible check before a short last page
+            // ever does, so report that last page first or the chapter stays unread.
+            lastPageReachedByAdvance(currentPage, item)?.let { lastPage ->
+                logcat { "onScrolled: completing page ${lastPage.number} before moving to $item" }
+                onPageSelected(lastPage, checkAllowPreload(lastPage))
+            }
             currentPage = item
             when (item) {
                 is ReaderPage -> onPageSelected(item, allowPreload)

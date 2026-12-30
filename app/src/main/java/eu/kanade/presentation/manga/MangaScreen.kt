@@ -99,6 +99,7 @@ internal fun MangaScreen(
     onChapterClicked: (Chapter) -> Unit,
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     downloadProgressProvider: (chapterId: Long) -> Int,
+    upscaleProgress: Map<Long, Int>,
     onAddToLibraryClicked: () -> Unit,
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
@@ -129,6 +130,8 @@ internal fun MangaScreen(
     onMultiMarkAsReadClicked: (List<Chapter>, markAsRead: Boolean) -> Unit,
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
+    onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
 
     // For chapter swipe
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
@@ -156,6 +159,7 @@ internal fun MangaScreen(
             onChapterClicked = onChapterClicked,
             onDownloadChapter = onDownloadChapter,
             downloadProgressProvider = downloadProgressProvider,
+            upscaleProgress = upscaleProgress,
             onAddToLibraryClicked = onAddToLibraryClicked,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
@@ -178,6 +182,8 @@ internal fun MangaScreen(
             onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
             onMultiDeleteClicked = onMultiDeleteClicked,
+            onMultiUpscaleClicked = onMultiUpscaleClicked,
+            onMultiRestoreClicked = onMultiRestoreClicked,
             onChapterSwipe = onChapterSwipe,
             onChapterSelected = onChapterSelected,
             onAllChapterSelected = onAllChapterSelected,
@@ -194,6 +200,7 @@ internal fun MangaScreen(
             onChapterClicked = onChapterClicked,
             onDownloadChapter = onDownloadChapter,
             downloadProgressProvider = downloadProgressProvider,
+            upscaleProgress = upscaleProgress,
             onAddToLibraryClicked = onAddToLibraryClicked,
             onWebViewClicked = onWebViewClicked,
             onWebViewLongClicked = onWebViewLongClicked,
@@ -216,6 +223,8 @@ internal fun MangaScreen(
             onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
             onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
             onMultiDeleteClicked = onMultiDeleteClicked,
+            onMultiUpscaleClicked = onMultiUpscaleClicked,
+            onMultiRestoreClicked = onMultiRestoreClicked,
             onChapterSwipe = onChapterSwipe,
             onChapterSelected = onChapterSelected,
             onAllChapterSelected = onAllChapterSelected,
@@ -235,6 +244,7 @@ private fun MangaScreenSmallImpl(
     onChapterClicked: (Chapter) -> Unit,
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     downloadProgressProvider: (chapterId: Long) -> Int,
+    upscaleProgress: Map<Long, Int>,
     onAddToLibraryClicked: () -> Unit,
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
@@ -266,6 +276,8 @@ private fun MangaScreenSmallImpl(
     onMultiMarkAsReadClicked: (List<Chapter>, markAsRead: Boolean) -> Unit,
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
+    onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
 
     // For chapter swipe
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
@@ -333,6 +345,8 @@ private fun MangaScreenSmallImpl(
                 onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
                 onDownloadChapter = onDownloadChapter,
                 onMultiDeleteClicked = onMultiDeleteClicked,
+                onMultiUpscaleClicked = onMultiUpscaleClicked,
+                onMultiRestoreClicked = onMultiRestoreClicked,
                 onCloudSyncSelected = cloudSync?.onSyncSelected,
                 fillFraction = 1f,
             )
@@ -451,6 +465,7 @@ private fun MangaScreenSmallImpl(
                         onDownloadChapter = onDownloadChapter,
                         cloudSync = cloudSync,
                         downloadProgressProvider = downloadProgressProvider,
+                        upscaleProgress = upscaleProgress,
                         onChapterSelected = onChapterSelected,
                         onChapterSwipe = onChapterSwipe,
                     )
@@ -471,6 +486,7 @@ private fun MangaScreenLargeImpl(
     onChapterClicked: (Chapter) -> Unit,
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     downloadProgressProvider: (chapterId: Long) -> Int,
+    upscaleProgress: Map<Long, Int>,
     onAddToLibraryClicked: () -> Unit,
     onWebViewClicked: (() -> Unit)?,
     onWebViewLongClicked: (() -> Unit)?,
@@ -502,6 +518,8 @@ private fun MangaScreenLargeImpl(
     onMultiMarkAsReadClicked: (List<Chapter>, markAsRead: Boolean) -> Unit,
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
+    onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
 
     // For swipe actions
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
@@ -564,6 +582,8 @@ private fun MangaScreenLargeImpl(
                 onMarkPreviousAsReadClicked = onMarkPreviousAsReadClicked,
                 onDownloadChapter = onDownloadChapter,
                 onMultiDeleteClicked = onMultiDeleteClicked,
+                onMultiUpscaleClicked = onMultiUpscaleClicked,
+                onMultiRestoreClicked = onMultiRestoreClicked,
                 onCloudSyncSelected = cloudSync?.onSyncSelected,
                 fillFraction = 0.5f,
                 modifier = Modifier
@@ -680,6 +700,7 @@ private fun MangaScreenLargeImpl(
                                 onDownloadChapter = onDownloadChapter,
                                 cloudSync = cloudSync,
                                 downloadProgressProvider = downloadProgressProvider,
+                                upscaleProgress = upscaleProgress,
                                 onChapterSelected = onChapterSelected,
                                 onChapterSwipe = onChapterSwipe,
                             )
@@ -699,6 +720,8 @@ private fun SharedMangaBottomActionMenu(
     onMarkPreviousAsReadClicked: (Chapter) -> Unit,
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     onMultiDeleteClicked: (List<Chapter>) -> Unit,
+    onMultiUpscaleClicked: (List<Chapter>) -> Unit,
+    onMultiRestoreClicked: (List<Chapter>) -> Unit,
     onCloudSyncSelected: ((List<ChapterList.Item>) -> Unit)?,
     fillFraction: Float,
     modifier: Modifier = Modifier,
@@ -732,6 +755,16 @@ private fun SharedMangaBottomActionMenu(
             selected.fastAny { it.downloadState == Download.State.DOWNLOADED }
         },
         onCloudSyncClicked = onCloudSyncSelected?.let { sync -> { sync(selected) } },
+        onUpscaleClicked = {
+            onMultiUpscaleClicked(selected.fastMap { it.chapter })
+        }.takeIf {
+            selected.fastAny { it.downloadState == Download.State.DOWNLOADED }
+        },
+        onRestoreClicked = {
+            onMultiRestoreClicked(selected.fastMap { it.chapter })
+        }.takeIf {
+            selected.fastAny { it.isUpscaled }
+        },
     )
 }
 
@@ -745,6 +778,7 @@ private fun LazyListScope.sharedChapterItems(
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     cloudSync: MangaCloudSyncActions?,
     downloadProgressProvider: (chapterId: Long) -> Int,
+    upscaleProgress: Map<Long, Int>,
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
     onChapterSwipe: (ChapterList.Item, LibraryPreferences.ChapterSwipeAction) -> Unit,
 ) {
@@ -792,6 +826,8 @@ private fun LazyListScope.sharedChapterItems(
                     read = item.chapter.read,
                     bookmark = item.chapter.bookmark,
                     selected = item.selected,
+                    isUpscaled = item.isUpscaled,
+                    enhanceProgress = upscaleProgress[item.id],
                     downloadIndicatorEnabled = !isAnyChapterSelected && !manga.isLocal(),
                     cloudStatus = cloudStatus,
                     downloadStateProvider = { item.downloadState },

@@ -77,6 +77,7 @@ internal fun UpdatesLastUpdatedHeader(
 
 internal fun LazyListScope.updatesUiItems(
     uiModels: List<UpdatesUiModel>,
+    upscaleProgress: Map<Long, Int>,
     selectionMode: Boolean,
     onUpdateSelected: (UpdatesItem, Boolean, Boolean) -> Unit,
     onClickCover: (UpdatesItem) -> Unit,
@@ -132,6 +133,8 @@ internal fun LazyListScope.updatesUiItems(
                     onDownloadChapter = { action: ChapterDownloadAction ->
                         onDownloadChapter(listOf(updatesItem), action)
                     }.takeIf { !selectionMode },
+                    isUpscaled = updatesItem.isUpscaled,
+                    enhanceProgress = upscaleProgress[updatesItem.update.chapterId],
                     downloadStateProvider = updatesItem.downloadStateProvider,
                     downloadProgressProvider = updatesItem.downloadProgressProvider,
                 )
@@ -149,6 +152,8 @@ private fun UpdatesUiItem(
     onLongClick: () -> Unit,
     onClickCover: (() -> Unit)?,
     onDownloadChapter: ((ChapterDownloadAction) -> Unit)?,
+    isUpscaled: Boolean,
+    enhanceProgress: Int?,
     // Download Indicator
     downloadStateProvider: () -> Download.State,
     downloadProgressProvider: () -> Int,
@@ -224,6 +229,23 @@ private fun UpdatesUiItem(
                     modifier = Modifier
                         .weight(weight = 1f, fill = false),
                 )
+                if (enhanceProgress != null) {
+                    Text(
+                        text = stringResource(MR.strings.upscale_progress_label, enhanceProgress),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                } else if (isUpscaled) {
+                    Text(
+                        text = stringResource(MR.strings.upscale_chapter_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
                 if (readProgress != null) {
                     DotSeparatorText()
                     Text(
