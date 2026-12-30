@@ -1,10 +1,12 @@
 package eu.kanade.tachiyomi.ui.download
 
 import android.view.LayoutInflater
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
-import androidx.compose.material3.SmallExtendedFloatingActionButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.updatePadding
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -82,41 +85,39 @@ object DownloadQueueScreen : Screen() {
                 AppBar(
                     title = stringResource(MR.strings.label_transfer_queue),
                     navigateUp = navigator::pop,
-                )
-            },
-            floatingActionButton = {
-                if (downloads.isNotEmpty()) {
-                    SmallExtendedFloatingActionButton(
-                        text = {
-                            Text(
-                                text = stringResource(
+                    actions = {
+                        if (downloads.isNotEmpty()) {
+                            TextButton(
+                                onClick = {
                                     if (isDownloaderRunning) {
-                                        MR.strings.action_pause
+                                        viewModel.pauseDownloads()
                                     } else {
-                                        MR.strings.action_resume
-                                    },
-                                ),
-                            )
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = if (isDownloaderRunning) {
-                                    MaterialSymbols.RoundedFilled.Pause
-                                } else {
-                                    MaterialSymbols.RoundedFilled.PlayArrow
+                                        viewModel.startDownloads()
+                                    }
                                 },
-                                contentDescription = null,
-                            )
-                        },
-                        onClick = {
-                            if (isDownloaderRunning) {
-                                viewModel.pauseDownloads()
-                            } else {
-                                viewModel.startDownloads()
+                            ) {
+                                Icon(
+                                    imageVector = if (isDownloaderRunning) {
+                                        MaterialSymbols.RoundedFilled.Pause
+                                    } else {
+                                        MaterialSymbols.RoundedFilled.PlayArrow
+                                    },
+                                    contentDescription = null,
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = stringResource(
+                                        if (isDownloaderRunning) {
+                                            MR.strings.action_pause
+                                        } else {
+                                            MR.strings.action_resume
+                                        },
+                                    ),
+                                )
                             }
-                        },
-                    )
-                }
+                        }
+                    },
+                )
             },
         ) { contentPadding ->
             val direction = LocalLayoutDirection.current

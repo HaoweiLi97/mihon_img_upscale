@@ -25,11 +25,17 @@ the update continues. The post-update `startDownloads()` call stays as a safety 
 
 ### 2. Transfer queue Pause/Resume button
 
-`DownloadQueueScreen` shows a `SmallExtendedFloatingActionButton` (Pause/PlayArrow icon and
-Pause/Resume label, bottom end) while the download queue is non-empty. It collects the
-existing `DownloadManager.isDownloaderRunning` WorkManager flow through the view model, and
-calls `pauseDownloads()` / `startDownloads()`. The section overflow menu is unchanged (it also
-covers uploads).
+`DownloadQueueScreen` shows a Pause/Resume `TextButton` (Pause/PlayArrow icon plus label) in
+the top app bar while the download queue is non-empty. It collects the existing
+`DownloadManager.isDownloaderRunning` WorkManager flow through the view model, and calls
+`pauseDownloads()` / `startDownloads()`. The button sits in the app bar rather than as a
+FloatingActionButton because this fork's queue list is a legacy `AndroidView` (RecyclerView)
+that draws over and hides the Compose FAB layer. The section overflow menu is unchanged (it
+also covers uploads).
+
+Verified on device: with a download active the app bar shows `Pause`; tapping it changes the
+button to `Resume` and the notification to "Paused - Downloads paused"; tapping `Resume`
+returns to "1 active" and `Pause`.
 
 ### 3. Recent updates: Upscale action and Enhanced label
 
