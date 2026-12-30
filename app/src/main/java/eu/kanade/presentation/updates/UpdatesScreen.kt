@@ -63,6 +63,8 @@ fun UpdateScreen(
     onOpenChapter: (UpdatesItem) -> Unit,
     onFilterClicked: () -> Unit,
     hasActiveFilters: Boolean,
+    onUpscaleClicked: (List<UpdatesItem>) -> Unit,
+    onRestoreClicked: (List<UpdatesItem>) -> Unit,
 ) {
     BackHandler(enabled = state.selectionMode) {
         onSelectAll(false)
@@ -91,6 +93,8 @@ fun UpdateScreen(
                 onMultiBookmarkClicked = onMultiBookmarkClicked,
                 onMultiMarkAsReadClicked = onMultiMarkAsReadClicked,
                 onMultiDeleteClicked = onMultiDeleteClicked,
+                onUpscaleClicked = onUpscaleClicked,
+                onRestoreClicked = onRestoreClicked,
             )
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -143,6 +147,7 @@ fun UpdateScreen(
                                 onClickCover = onClickCover,
                                 onClickUpdate = onOpenChapter,
                                 onDownloadChapter = onDownloadChapter,
+                                onUpscaleClick = { onUpscaleClicked(listOf(it)) },
                             )
                         }
                     }
@@ -220,6 +225,8 @@ private fun UpdatesBottomBar(
     onMultiBookmarkClicked: (List<UpdatesItem>, bookmark: Boolean) -> Unit,
     onMultiMarkAsReadClicked: (List<UpdatesItem>, read: Boolean) -> Unit,
     onMultiDeleteClicked: (List<UpdatesItem>) -> Unit,
+    onUpscaleClicked: (List<UpdatesItem>) -> Unit,
+    onRestoreClicked: (List<UpdatesItem>) -> Unit,
 ) {
     MangaBottomActionMenu(
         visible = selected.isNotEmpty(),
@@ -244,6 +251,12 @@ private fun UpdatesBottomBar(
         onDeleteClicked = {
             onMultiDeleteClicked(selected)
         }.takeIf { selected.fastAny { it.downloadStateProvider() == Download.State.DOWNLOADED } },
+        onUpscaleClicked = {
+            onUpscaleClicked(selected)
+        }.takeIf { selected.fastAny { it.downloadStateProvider() == Download.State.DOWNLOADED } },
+        onRestoreClicked = {
+            onRestoreClicked(selected)
+        }.takeIf { selected.fastAny { it.isUpscaled } },
     )
 }
 

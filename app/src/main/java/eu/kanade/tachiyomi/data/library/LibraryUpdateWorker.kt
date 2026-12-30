@@ -341,9 +341,9 @@ class LibraryUpdateWorker(private val context: Context, workerParams: WorkerPara
     }
 
     private suspend fun downloadChapters(manga: Manga, chapters: List<Chapter>) {
-        // We don't want to start downloading while the library is updating, because websites
-        // may don't like it and they could ban the user.
-        downloadManager.downloadChapters(manga, chapters, false)
+        // Start new chapters as soon as they are found instead of waiting for the whole
+        // library update to finish, so they can be read while the scan is still running.
+        downloadManager.downloadChapters(manga, chapters)
     }
 
     /**

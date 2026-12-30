@@ -2,6 +2,9 @@ package eu.kanade.tachiyomi.ui.download
 
 import android.view.LayoutInflater
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Icon
+import androidx.compose.material3.SmallExtendedFloatingActionButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,6 +26,9 @@ import eu.davidea.flexibleadapter.items.AbstractFlexibleItem
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.util.Screen
 import eu.kanade.tachiyomi.databinding.DownloadListBinding
+import mihon.icons.materialsymbols.MaterialSymbols
+import mihon.icons.materialsymbols.roundedfilled.Pause
+import mihon.icons.materialsymbols.roundedfilled.PlayArrow
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
@@ -35,6 +41,8 @@ object DownloadQueueScreen : Screen() {
         val viewModel = metroViewModel<DownloadQueueViewModel>()
         val downloads by viewModel.downloads.collectAsStateWithLifecycle()
         val uploads by viewModel.uploads.collectAsStateWithLifecycle()
+        val isDownloaderRunning by viewModel.isDownloaderRunningFlow
+            .collectAsStateWithLifecycle(initialValue = false)
         var downloadsExpanded by rememberSaveable { mutableStateOf(true) }
         var uploadsExpanded by rememberSaveable { mutableStateOf(true) }
         val items = remember(downloads, uploads, downloadsExpanded, uploadsExpanded, viewModel) {
@@ -75,6 +83,40 @@ object DownloadQueueScreen : Screen() {
                     title = stringResource(MR.strings.label_transfer_queue),
                     navigateUp = navigator::pop,
                 )
+            },
+            floatingActionButton = {
+                if (downloads.isNotEmpty()) {
+                    SmallExtendedFloatingActionButton(
+                        text = {
+                            Text(
+                                text = stringResource(
+                                    if (isDownloaderRunning) {
+                                        MR.strings.action_pause
+                                    } else {
+                                        MR.strings.action_resume
+                                    },
+                                ),
+                            )
+                        },
+                        icon = {
+                            Icon(
+                                imageVector = if (isDownloaderRunning) {
+                                    MaterialSymbols.RoundedFilled.Pause
+                                } else {
+                                    MaterialSymbols.RoundedFilled.PlayArrow
+                                },
+                                contentDescription = null,
+                            )
+                        },
+                        onClick = {
+                            if (isDownloaderRunning) {
+                                viewModel.pauseDownloads()
+                            } else {
+                                viewModel.startDownloads()
+                            }
+                        },
+                    )
+                }
             },
         ) { contentPadding ->
             val direction = LocalLayoutDirection.current

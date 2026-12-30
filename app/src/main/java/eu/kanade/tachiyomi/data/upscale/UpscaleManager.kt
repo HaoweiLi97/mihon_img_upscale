@@ -33,6 +33,7 @@ import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.storage.service.StorageManager
+import tachiyomi.domain.updates.model.UpdatesWithRelations
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 
@@ -160,6 +161,31 @@ class UpscaleManager(
                 .any { it in names }
         }.mapTo(mutableSetOf()) { it.id }
     }
+
+    /**
+     * Ids of the given update rows whose chapter has an original backup (is enhanced).
+     */
+    suspend fun enhancedChapterIdsForUpdates(updates: List<UpdatesWithRelations>): Set<Long> =
+        withContext(Dispatchers.IO) {
+            val enhanced = mutableSetOf<Long>()
+            updates.groupBy { it.mangaId }.forEach { (mangaId, mangaUpdates) ->
+                val manga = getManga.await(mangaId) ?: return@forEach
+                val source = sourceManager.getOrStub(manga.source)
+                val backupDir = existingOriginalsDirectoryFor(manga, source) ?: return@forEach
+                val names = backupDir.listFiles().orEmpty().mapNotNull { it.name }.toSet()
+                if (names.isEmpty()) return@forEach
+                mangaUpdates
+                    .filter { update ->
+                        downloadProvider.getValidChapterDirNames(
+                            update.chapterName,
+                            update.scanlator,
+                            update.chapterUrl,
+                        ).any { it in names }
+                    }
+                    .mapTo(enhanced) { it.chapterId }
+            }
+            enhanced
+        }
 
     /**
      * Restores the backed-up original over a batch-upscaled chapter and removes the backup.
@@ -336,6 +362,9 @@ class UpscaleManager(
                 BatchImageUpscaler.upscale(context, preferences, method, bitmap, pageId)
             } catch (e: BatchImageUpscaler.SkippedException) {
                 logcat(LogPriority.INFO) { "UpscaleManager: skipped $entryName (${e.message})" }
+                return null
+            } catch (e: OutOfMemoryError) {
+                logcat(LogPriority.WARN, e) { "UpscaleManager: out of memory upscaling $entryName" }
                 return null
             }
             upscaled = result

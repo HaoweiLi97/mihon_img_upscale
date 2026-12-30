@@ -51,4 +51,31 @@ class UpscaleArtifactsTest {
         assertEquals(500 to 1000, upscalePrescaleSize(1001, 2002, 500, 5000))
         assertEquals(1 to 2, upscalePrescaleSize(1000, 2000, 1, 4000))
     }
+
+    @Test
+    fun `batch prescale keeps long pages at source resolution unless output is too large`() {
+        // Normal pages and long webtoon strips stay at source resolution.
+        assertNull(batchPrescaleSize(968, 1390, 2))
+        assertNull(batchPrescaleSize(900, 5000, 2))
+
+        // Only pages above the 32 MP output cap are prescaled, and still end up larger than source.
+        val prescaled = batchPrescaleSize(900, 13000, 2)
+        assertTrue(prescaled != null)
+        val (width, height) = prescaled!!
+        assertTrue(width < 900 && height < 13000)
+        assertTrue(width.toLong() * height * 4 <= MAX_BATCH_OUTPUT_PIXELS + 4 * maxOf(width, height))
+        assertTrue(width * 2 > 900 && height * 2 > 13000)
+    }
+
+    @Test
+    fun `batch prescale caps tall webtoon pages at the WebP dimension limit`() {
+        val (width, height) = batchPrescaleSize(720, 13105, 2)!!
+        assertEquals(450 to 8191, width to height)
+        assertTrue(width * 2 <= MAX_BATCH_OUTPUT_DIMENSION && height * 2 <= MAX_BATCH_OUTPUT_DIMENSION)
+        assertTrue(width * 2 > 720 && height * 2 > 13105)
+
+        val (width4, height4) = batchPrescaleSize(720, 13105, 4)!!
+        assertTrue(width4 * 4 <= MAX_BATCH_OUTPUT_DIMENSION && height4 * 4 <= MAX_BATCH_OUTPUT_DIMENSION)
+        assertTrue(width4 * 4 > 720 && height4 * 4 > 13105)
+    }
 }

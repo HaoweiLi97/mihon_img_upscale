@@ -3,8 +3,8 @@ package eu.kanade.tachiyomi.util.waifu2x
 import android.content.Context
 import android.graphics.Bitmap
 import eu.kanade.tachiyomi.data.upscale.UpscaleMethod
+import eu.kanade.tachiyomi.data.upscale.batchPrescaleSize
 import eu.kanade.tachiyomi.data.upscale.exceedsUpscaleSkipLimit
-import eu.kanade.tachiyomi.data.upscale.upscalePrescaleSize
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -72,12 +72,7 @@ object BatchImageUpscaler {
         var input = source
         var ownsInput = false
         try {
-            upscalePrescaleSize(
-                source.width,
-                source.height,
-                preferences.realCuganMaxSizeWidth().get(),
-                preferences.realCuganMaxSizeHeight().get(),
-            )?.let { (width, height) ->
+            batchPrescaleSize(source.width, source.height, effectiveScale)?.let { (width, height) ->
                 val scaled = scaleBitmap(source, width, height)
                 if (scaled !== source) {
                     input = scaled

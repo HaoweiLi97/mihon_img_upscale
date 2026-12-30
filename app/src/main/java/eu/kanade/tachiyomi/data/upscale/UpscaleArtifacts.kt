@@ -1,8 +1,10 @@
 package eu.kanade.tachiyomi.data.upscale
 
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Name of the marker entry/file stored inside a chapter that was batch-upscaled. */
 internal const val UPSCALE_MARKER_NAME = "mihon-upscale.json"
@@ -34,6 +36,39 @@ internal fun isUpscaleSourceImage(entryName: String): Boolean = upscaleImageForm
 /** True when a source image is above the configured skip limit and must be left untouched. */
 internal fun exceedsUpscaleSkipLimit(width: Int, height: Int, maxWidth: Int, maxHeight: Int): Boolean =
     (maxWidth > 0 && width > maxWidth) || (maxHeight > 0 && height > maxHeight)
+
+/**
+ * Upper bound on upscaled page pixels for one batch page (32 MP ≈ 128 MB ARGB bitmap). Screens
+ * and sources only rarely go past this; it exists to keep a single page from exhausting memory.
+ */
+internal const val MAX_BATCH_OUTPUT_PIXELS = 32_000_000L
+
+/** Largest side Android's WebP encoder can write; bigger bitmaps fail to encode. */
+internal const val MAX_BATCH_OUTPUT_DIMENSION = 16_383
+
+/**
+ * Size to prescale a source image to before a batch upscale so the output bitmap stays within
+ * [MAX_BATCH_OUTPUT_PIXELS] and [MAX_BATCH_OUTPUT_DIMENSION] (the WebP encoder limit), or null when
+ * the source can be processed as-is.
+ *
+ * Unlike the reader's processing limit, this never shrinks a long page (webtoon strips) below its
+ * source resolution: the reader's default 1600px limit would downscale a 900x5000 page and produce
+ * an output that is blurrier and smaller than the original.
+ */
+internal fun batchPrescaleSize(width: Int, height: Int, scale: Int): Pair<Int, Int>? {
+    if (width <= 0 || height <= 0 || scale <= 0) return null
+    val maxInputDimension = MAX_BATCH_OUTPUT_DIMENSION / scale
+    if (maxInputDimension <= 0) return null
+    val maxInputPixels = MAX_BATCH_OUTPUT_PIXELS / (scale.toLong() * scale)
+    val dimensionRatio = minOf(
+        maxInputDimension.toDouble() / width,
+        maxInputDimension.toDouble() / height,
+    )
+    val pixelRatio = sqrt(maxInputPixels.toDouble() / (width.toDouble() * height.toDouble()))
+    val ratio = minOf(1.0, dimensionRatio, pixelRatio)
+    if (ratio >= 1.0) return null
+    return max(1, floor(width * ratio).toInt()) to max(1, floor(height * ratio).toInt())
+}
 
 /**
  * Size to prescale a source image to before upscaling so it fits the configured processing limit,

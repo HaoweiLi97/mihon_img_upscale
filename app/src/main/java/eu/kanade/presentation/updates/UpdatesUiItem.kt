@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,6 +41,7 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.ui.updates.UpdatesItem
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.roundedfilled.Bookmark
+import mihon.icons.materialsymbols.rounded.Photo
 import mihon.icons.materialsymbols.roundedfilled.Circle
 import tachiyomi.domain.updates.model.UpdatesWithRelations
 import tachiyomi.i18n.MR
@@ -82,6 +85,7 @@ internal fun LazyListScope.updatesUiItems(
     onClickCover: (UpdatesItem) -> Unit,
     onClickUpdate: (UpdatesItem) -> Unit,
     onDownloadChapter: (List<UpdatesItem>, ChapterDownloadAction) -> Unit,
+    onUpscaleClick: (UpdatesItem) -> Unit,
 ) {
     items(
         items = uiModels,
@@ -132,6 +136,8 @@ internal fun LazyListScope.updatesUiItems(
                     onDownloadChapter = { action: ChapterDownloadAction ->
                         onDownloadChapter(listOf(updatesItem), action)
                     }.takeIf { !selectionMode },
+                    onUpscaleClick = { onUpscaleClick(updatesItem) }.takeIf { !selectionMode },
+                    isUpscaled = updatesItem.isUpscaled,
                     downloadStateProvider = updatesItem.downloadStateProvider,
                     downloadProgressProvider = updatesItem.downloadProgressProvider,
                 )
@@ -149,6 +155,8 @@ private fun UpdatesUiItem(
     onLongClick: () -> Unit,
     onClickCover: (() -> Unit)?,
     onDownloadChapter: ((ChapterDownloadAction) -> Unit)?,
+    onUpscaleClick: (() -> Unit)?,
+    isUpscaled: Boolean,
     // Download Indicator
     downloadStateProvider: () -> Download.State,
     downloadProgressProvider: () -> Int,
@@ -224,6 +232,15 @@ private fun UpdatesUiItem(
                     modifier = Modifier
                         .weight(weight = 1f, fill = false),
                 )
+                if (isUpscaled) {
+                    Text(
+                        text = stringResource(MR.strings.upscale_chapter_label),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
                 if (readProgress != null) {
                     DotSeparatorText()
                     Text(
@@ -233,6 +250,19 @@ private fun UpdatesUiItem(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+
+        if (onUpscaleClick != null && !isUpscaled && downloadStateProvider() == Download.State.DOWNLOADED) {
+            IconButton(
+                onClick = onUpscaleClick,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = MaterialSymbols.Rounded.Photo,
+                    contentDescription = stringResource(MR.strings.action_upscale),
+                    modifier = Modifier.size(22.dp),
+                )
             }
         }
 

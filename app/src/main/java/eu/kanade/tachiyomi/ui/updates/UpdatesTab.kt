@@ -15,6 +15,7 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.LocalTabNavigator
 import cafe.adriel.voyager.navigator.tab.TabOptions
 import dev.zacsweers.metrox.viewmodel.metroViewModel
+import eu.kanade.presentation.manga.components.UpscaleChaptersDialog
 import eu.kanade.presentation.updates.UpdateScreen
 import eu.kanade.presentation.updates.UpdatesDeleteConfirmationDialog
 import eu.kanade.presentation.updates.UpdatesFilterDialog
@@ -78,6 +79,8 @@ data object UpdatesTab : Tab {
             onCalendarClicked = { navigator.push(UpcomingScreen()) },
             onFilterClicked = viewModel::showFilterDialog,
             hasActiveFilters = state.hasActiveFilters,
+            onUpscaleClicked = viewModel::showUpscaleDialog,
+            onRestoreClicked = viewModel::restoreChapters,
         )
 
         val onDismissDialog = { viewModel.setDialog(null) }
@@ -92,6 +95,16 @@ data object UpdatesTab : Tab {
                 UpdatesFilterDialog(
                     onDismissRequest = onDismissDialog,
                     viewModel = settingsViewModel,
+                )
+            }
+            is UpdatesViewModel.Dialog.UpscaleChapters -> {
+                UpscaleChaptersDialog(
+                    recommended = dialog.recommended,
+                    onDismissRequest = onDismissDialog,
+                    onSelect = { method ->
+                        onDismissDialog()
+                        viewModel.upscaleChapters(dialog.items, method)
+                    },
                 )
             }
             null -> {}
