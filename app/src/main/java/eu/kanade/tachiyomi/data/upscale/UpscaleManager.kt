@@ -20,8 +20,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import mihon.core.archive.ZipWriter
@@ -62,6 +66,11 @@ class UpscaleManager(
     /** Emits after a chapter is rewritten or restored, so chapter lists can refresh. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    private val _activeProgress = MutableStateFlow<Map<Long, Progress>>(emptyMap())
+
+    /** Chapters currently being batch-upscaled, keyed by chapter id. */
+    val activeProgress: StateFlow<Map<Long, Progress>> = _activeProgress.asStateFlow()
+
     /** Notifies observers that original backups were changed on disk outside an upscale job. */
     fun notifyOriginalsChanged() {
         _changes.tryEmit(Unit)
@@ -70,10 +79,14 @@ class UpscaleManager(
     data class Progress(
         val chapterIndex: Int,
         val chapterTotal: Int,
+        val chapterId: Long,
         val chapterName: String,
         val pageIndex: Int,
         val pageTotal: Int,
-    )
+    ) {
+        val percent: Int
+            get() = if (pageTotal <= 0) 0 else ((pageIndex.coerceIn(0, pageTotal) * 100) / pageTotal)
+    }
 
     sealed interface Outcome {
         data object Upscaled : Outcome
@@ -94,23 +107,45 @@ class UpscaleManager(
         val source = sourceManager.getOrStub(manga.source)
         val chapters = chapterIds.distinct().mapNotNull { getChapter.await(it) }
         val outcomes = linkedMapOf<Long, Outcome>()
-        chapters.forEachIndexed { index, chapter ->
-            currentCoroutineContext().ensureActive()
-            onProgress(Progress(index, chapters.size, chapter.name, 0, 0))
-            val outcome = try {
-                upscaleChapter(manga, source, chapter, method) { pageIndex, pageTotal ->
-                    onProgress(Progress(index, chapters.size, chapter.name, pageIndex + 1, pageTotal))
+        try {
+            chapters.forEachIndexed { index, chapter ->
+                currentCoroutineContext().ensureActive()
+                val started = Progress(index, chapters.size, chapter.id, chapter.name, 0, 0)
+                publishProgress(started)
+                onProgress(started)
+                val outcome = try {
+                    upscaleChapter(manga, source, chapter, method) { pageIndex, pageTotal ->
+                        val progress = Progress(
+                            index,
+                            chapters.size,
+                            chapter.id,
+                            chapter.name,
+                            pageIndex + 1,
+                            pageTotal,
+                        )
+                        publishProgress(progress)
+                        onProgress(progress)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.ERROR, e) { "UpscaleManager: failed to upscale ${chapter.name}" }
+                    Outcome.Failed(e.message ?: e.javaClass.simpleName)
+                } finally {
+                    _activeProgress.update { it - chapter.id }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logcat(LogPriority.ERROR, e) { "UpscaleManager: failed to upscale ${chapter.name}" }
-                Outcome.Failed(e.message ?: e.javaClass.simpleName)
+                outcomes[chapter.id] = outcome
             }
-            outcomes[chapter.id] = outcome
+        } finally {
+            val ids = chapterIds.toSet()
+            _activeProgress.update { current -> current - ids }
         }
         if (outcomes.values.any { it == Outcome.Upscaled }) _changes.tryEmit(Unit)
         return outcomes
+    }
+
+    private fun publishProgress(progress: Progress) {
+        _activeProgress.update { it + (progress.chapterId to progress) }
     }
 
     suspend fun upscaleChapter(

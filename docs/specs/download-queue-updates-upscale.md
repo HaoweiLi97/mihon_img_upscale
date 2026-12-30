@@ -44,6 +44,9 @@ returns to "1 active" and `Pause`.
   presence), refreshed when the updates list or `UpscaleManager.changes` changes.
 - `UpdatesUiItem` shows the `Enhanced` label (`upscale_chapter_label`) next to the chapter name
   for enhanced rows; there is no inline Upscale button on the row.
+- While a chapter is being enhanced, `UpscaleManager.activeProgress` publishes the active
+  chapter and page count; the manga chapter list and Updates rows show `Enhancing N%`
+  (`upscale_progress_label`) in place of the Enhanced tag, and it clears when the chapter ends.
 - Long-pressing rows into selection mode shows the Upscale action in the bottom action menu
   (alongside Restore for enhanced chapters), matching the manga screen. Choosing Upscale opens
   the existing `UpscaleChaptersDialog` with the category-based recommended method first;
@@ -55,18 +58,30 @@ returns to "1 active" and `Pause`.
 1600x1600) to prescale every source page before running the model. Any long webtoon strip
 taller than 2x1600 produced an output smaller than the source (measured on a 720x13105 page:
 176x3200 output), looking much worse than the original on every method. Batch upscaling now
-prescales only when the *output* bitmap would exceed 32 megapixels (about 128 MB ARGB) or the
+prescales only when the *output* bitmap would exceed 16 megapixels (about 64 MB ARGB) or the
 16383px side limit of Android's WebP encoder, using `batchPrescaleSize()`, so normal and long
 pages are processed at source resolution (or as close as those output limits allow) and the
-result is larger than the source in both dimensions. Out-of-memory during inference skips the
-page instead of failing the chapter.
+result is larger than the source in both dimensions. The 16 MP cap also keeps a page inside the
+reader's 64 MB strip budget: larger pages were freed when scrolled off screen and re-decoded
+on the way back (seconds of loading), which made enhanced webtoons feel broken. Out-of-memory
+during inference skips the page instead of failing the chapter.
+
+### 5. OpenMP crash during model load
+
+`libwaifu2x-jni.so`'s bundled LLVM OpenMP runtime aborted in
+`__kmp_create_affinity_none_places` (SIGABRT on the DefaultDispatch thread) during
+`ncnn::Net::load_model` when a CPU was hotplugged offline: `KMP_AFFINITY=disabled` makes libomp
+build its topology from `__kmp_xproc` while `__kmp_avail_proc` counts only online cores.
+`configure_android_openmp()` now sets `KMP_AFFINITY=none` (still affinity-capable, no binding)
+with `KMP_TOPOLOGY_METHOD=flat`, so topology and masks use the same process mask.
 
 ## Verification
 
 - Unit tests: `UpscaleArtifactsTest` (batch prescale cases), `UpscaleMethodTest`,
   `StorageExplorerRulesTest`.
 - On device (Pixel 9 Pro Fold): Dr. Choi Tae-Soo ch. 327 (17 pages incl. 720x13105 strips)
-  upscaled with Real-ESRGAN Anime; tall pages now encode at up to 16382px tall (900x16382,
-  1178x16382, 1440x10584, ...) instead of 176x3200, and the `Enhanced` label appears next to
-  the chapter; Updates tab shows the Enhanced label and offers Upscale in the long-press
-  selection menu.
+  upscaled with Real-ESRGAN Anime; tall pages encode at up to 16382px tall instead of
+  176x3200, the `Enhanced` label appears next to the chapter, and the Updates tab shows the
+  Enhanced label and offers Upscale in the long-press selection menu. Progress: Reborn Rich
+  ch. 244 showed `Enhancing 0%` -> `1%` -> `2%` -> `4%` -> `5%` -> `7%` in both the Updates row
+  and the manga chapter list during a Real-ESRGAN run.

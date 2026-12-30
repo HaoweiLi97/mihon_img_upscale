@@ -1328,6 +1328,7 @@
     <string name="upscale_dialog_title">Choose enhancement method</string>
     <string name="upscale_dialog_recommended">Recommended</string>
     <string name="upscale_chapter_label">Enhanced</string>
+    <string name="upscale_progress_label">Enhancing %1$d%%</string>
     <string name="storage_explorer">Storage explorer</string>
     <string name="storage_explorer_pref_subtitle">Manage downloads and upscale originals on disk</string>
     <string name="storage_explorer_downloads">Downloads</string>

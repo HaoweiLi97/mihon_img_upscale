@@ -152,6 +152,10 @@ class MangaScreen(
         } else {
             emptyMap()
         }
+        val activeUpscales by viewModel.upscaleProgress.collectAsStateWithLifecycle()
+        val upscalePercentById = remember(activeUpscales) {
+            activeUpscales.mapValues { it.value.percent }
+        }
         CompositionLocalProvider(LocalMangaCoverSyncStatuses provides coverStatuses) {
             MangaScreen(
                 state = successState,
@@ -166,6 +170,7 @@ class MangaScreen(
                     !successState.source.isLocalOrStub()
                 },
                 downloadProgressProvider = viewModel::getDownloadProgress,
+                upscaleProgress = upscalePercentById,
                 onAddToLibraryClicked = {
                     if (successState.manga.favorite) {
                         viewModel.showRemoveFromLibraryDialog()

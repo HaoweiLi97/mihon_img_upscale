@@ -56,9 +56,9 @@ class UpscaleArtifactsTest {
     fun `batch prescale keeps long pages at source resolution unless output is too large`() {
         // Normal pages and long webtoon strips stay at source resolution.
         assertNull(batchPrescaleSize(968, 1390, 2))
-        assertNull(batchPrescaleSize(900, 5000, 2))
+        assertNull(batchPrescaleSize(900, 4000, 2))
 
-        // Only pages above the 32 MP output cap are prescaled, and still end up larger than source.
+        // Only pages above the 16 MP output cap are prescaled, and still end up larger than source.
         val prescaled = batchPrescaleSize(900, 13000, 2)
         assertTrue(prescaled != null)
         val (width, height) = prescaled!!

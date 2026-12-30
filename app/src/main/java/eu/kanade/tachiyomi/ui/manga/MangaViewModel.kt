@@ -157,6 +157,8 @@ class MangaViewModel(
     private val upscaleManager: UpscaleManager,
 ) : ViewModel() {
 
+    val upscaleProgress = upscaleManager.activeProgress
+
     private val cloudSyncSettings = downloadPreferences.cloudSyncSettingsChanges()
 
     val cloudSyncAvailable = cloudSyncSettings.map { downloadManager.isCloudSyncAvailable() }.distinctUntilChanged()

@@ -48,6 +48,7 @@ import kotlin.time.Duration.Companion.seconds
 @Composable
 fun UpdateScreen(
     state: UpdatesViewModel.State,
+    upscaleProgress: Map<Long, Int>,
     snackbarHostState: SnackbarHostState,
     lastUpdated: Long,
     onClickCover: (UpdatesItem) -> Unit,
@@ -142,6 +143,7 @@ fun UpdateScreen(
 
                             updatesUiItems(
                                 uiModels = state.getUiModel(),
+                                upscaleProgress = upscaleProgress,
                                 selectionMode = state.selectionMode,
                                 onUpdateSelected = onUpdateSelected,
                                 onClickCover = onClickCover,

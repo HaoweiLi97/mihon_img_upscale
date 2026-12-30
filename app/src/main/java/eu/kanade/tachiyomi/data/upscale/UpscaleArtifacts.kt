@@ -38,10 +38,11 @@ internal fun exceedsUpscaleSkipLimit(width: Int, height: Int, maxWidth: Int, max
     (maxWidth > 0 && width > maxWidth) || (maxHeight > 0 && height > maxHeight)
 
 /**
- * Upper bound on upscaled page pixels for one batch page (32 MP ≈ 128 MB ARGB bitmap). Screens
- * and sources only rarely go past this; it exists to keep a single page from exhausting memory.
+ * Upper bound on upscaled page pixels for one batch page (16 MP ≈ 64 MB ARGB bitmap). Keeps a
+ * page inside the reader's strip budget so large webtoon pages stay cached instead of being freed
+ * and re-decoded every time they scroll off screen.
  */
-internal const val MAX_BATCH_OUTPUT_PIXELS = 32_000_000L
+internal const val MAX_BATCH_OUTPUT_PIXELS = 16_000_000L
 
 /** Largest side Android's WebP encoder can write; bigger bitmaps fail to encode. */
 internal const val MAX_BATCH_OUTPUT_DIMENSION = 16_383
